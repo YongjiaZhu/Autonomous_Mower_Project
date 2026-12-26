@@ -1,0 +1,23 @@
+mower_frontier_explorer:
+  ros__parameters:
+    use_sim_time: true
+    clearance_m: 0.46
+    min_frontier_cells: 8
+    min_goal_distance_m: 0.85
+    goal_timeout_s: 115.0
+    max_goals: 120
+    max_failures: 12
+    max_duration_s: 2400.0
+    no_frontier_wait_s: 45.0
+    gain_radius_m: 3.0
+    gain_weight: 0.065
+    travel_weight: 1.0
+    revisit_radius_m: 1.15
+    checkpoint_interval_s: 300.0
+    auto_start_delay_s: 8.0
+    output_dir: ~/robot_projects/mower_415x_humble_ws/maps/two_stage
+    roi_xmin: -12.0
+    roi_xmax: 12.0
+    roi_ymin: -4.2
+    roi_ymax: 15.8
+    candidate_coverage_percent: 85.0

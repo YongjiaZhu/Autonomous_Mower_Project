@@ -1,0 +1,42 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Global Options:
+    Fixed Frame: map
+    Background Color: 36; 40; 45
+    Frame Rate: 20
+  Displays:
+    - Name: Grid
+      Class: rviz_default_plugins/Grid
+      Enabled: true
+      Cell Size: 1
+      Plane: XY
+    - Name: Map
+      Class: rviz_default_plugins/Map
+      Enabled: true
+      Alpha: 0.75
+      Topic:
+        Value: /map
+    - Name: RobotModel
+      Class: rviz_default_plugins/RobotModel
+      Enabled: true
+      Description Topic:
+        Value: /robot_description
+    - Name: LaserScan
+      Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Topic:
+        Value: /scan
+      Size (m): 0.035
+      Style: Flat Squares
+    - Name: TF
+      Class: rviz_default_plugins/TF
+      Enabled: true
+      Show Names: false
+      Show Axes: false
+      Show Arrows: false
+Window Geometry:
+  Width: 1300
+  Height: 850

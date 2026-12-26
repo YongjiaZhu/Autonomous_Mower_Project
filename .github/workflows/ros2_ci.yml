@@ -1,0 +1,28 @@
+name: ROS 2 Humble C++17 CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-22.04
+    container: ros:humble-ros-base-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Eigen3 and GTest
+        run: |
+          apt-get update
+          apt-get install -y libeigen3-dev ros-humble-ament-cmake-gtest ros-humble-nav-msgs ros-humble-sensor-msgs ros-humble-visualization-msgs ros-humble-rclcpp-lifecycle
+      - name: Build C++17 Core & ROS 2 Lifecycle PNC
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --packages-select mower_gazebo mower_core mower_pnc_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
+      - name: Run GoogleTest Suite & Enterprise Benchmarks
+        run: |
+          source /opt/ros/humble/setup.bash
+          source install/setup.bash
+          colcon test --packages-select mower_core --event-handlers console_direct+
+          colcon test-result --verbose
+          ./build/mower_pnc_cpp/run_enterprise_benchmarks

@@ -1,0 +1,29 @@
+mower_tare2d_explorer:
+  ros__parameters:
+    use_sim_time: true
+    auto_start: true
+    tile_m: 1.25
+    min_frontier_cells: 3
+    # Relative to V6 footprint: half-diagonal (~0.425m) + padding (~0.055m).
+    # This is a goal-filter clearance, not a complete swept-path collision test.
+    clearance_m: 0.49
+    unknown_margin_m: 0.05
+    max_scan_age_s: 5.0
+    max_map_age_s: 25.0
+    finish_min_observed_percent: 85.0
+    finish_stable_s: 110.0
+    global_horizon: 7
+    gain_range_m: 4.0
+    min_goal_distance_m: 0.40
+    planner_timeout_s: 10.0
+    nav_goal_timeout_s: 130.0
+    stuck_timeout_s: 22.0
+    stuck_min_progress_m: 0.12
+    failed_blacklist_s: 110.0
+    max_duration_s: 3600.0
+    map_save_interval_s: 120.0
+    output_dir: ~/robot_projects/mower_415x_humble_ws/maps
+    roi_xmin: -12.0
+    roi_xmax: 12.0
+    roi_ymin: -4.2
+    roi_ymax: 15.8

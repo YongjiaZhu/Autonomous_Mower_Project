@@ -1,0 +1,53 @@
+# ROS 2 / Colcon build artifacts
+build/
+install/
+log/
+
+# Legacy backups, draft notes, and heavy experiment dumps (preserved locally)
+backups/
+*.bak
+*.backup
+*.zip
+*.mp4
+!videos/*.mp4
+!images/*.png
+!images/*.gif
+*.ffmpeg.log
+README_*
+docs/README_*
+docs/V5_*
+docs/V6_*
+docs/FAST_MAPPING_V*_GUIDE.md
+docs/00_full_garden_8_scenarios_preview.png
+
+# Legacy Python offline experiment dumps
+planning_3d_six/*_2026*/
+planning_3d_six/gazebo_results/
+planning_3d_six/current_results/
+planning_3d_six/results/
+planning_3d_six/README_*
+planning_3d_six/experiment_plan_*
+planning_3d_six/summary_*
+planning_benchmark/my_results/
+planning_benchmark/results/
+
+# Rosbags & intermediate runtime maps
+*.db3
+*.mcap
+rosbags/
+maps/manual_mapping*/
+maps/explore*/
+maps/two_stage/
+maps/*.csv
+maps/*_partial.*
+
+# Python / C++ / IDE caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+compile_commands.json
+.vscode/
+.idea/
+*.swp
+.DS_Store
+.locks/

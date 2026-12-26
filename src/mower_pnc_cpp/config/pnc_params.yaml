@@ -1,0 +1,16 @@
+mower_pnc_node:
+  ros__parameters:
+    map_resolution_m: 0.05
+    inflation_radius_m: 0.45
+    max_speed_mps: 0.85
+    stripe_spacing_m: 0.21
+    control_rate_hz: 20.0
+    enable_dob_compensation: true
+    enable_tree_rtk_occlusion: true
+    tree_center_x: -2.40
+    tree_center_y: 2.15
+    tree_occlusion_radius_m: 1.15
+    dock_x: -3.20
+    dock_y: -3.10
+    battery_drain_pct_per_s: 0.04
+    auto_activate: true

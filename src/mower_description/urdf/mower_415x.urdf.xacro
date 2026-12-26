@@ -1,0 +1,255 @@
+<?xml version="1.0"?>
+<robot name="mower_415x" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Dimensions 610x450x240 mm; mass 9.7 kg: official Husqvarna 415X specification.
+       Wheel size, tread, location, inertia, friction: RESEARCH ESTIMATES, not factory data.
+       base_link is projected to ground (z=0). x-forward, y-left, z-up. -->
+  <xacro:property name="pi" value="3.141592653589793"/>
+  <xacro:property name="rear_r" value="0.090"/>
+  <xacro:property name="rear_w" value="0.046"/>
+  <xacro:property name="track" value="0.360"/>
+  <xacro:property name="rear_x" value="-0.190"/>
+  <xacro:property name="front_x" value="0.205"/>
+  <xacro:property name="front_y" value="0.140"/>
+  <xacro:property name="front_r" value="0.048"/>
+  <xacro:property name="front_w" value="0.030"/>
+  <xacro:property name="front_pivot_z" value="0.111"/>
+  <!-- Mass budget: base 8.28 + 2*0.55 + 2*0.07 + 2*0.08 + lidar 0.02 = 9.70 kg. -->
+  <material name="hull_gray"><color rgba="0.28 0.31 0.34 1"/></material>
+  <material name="top_silver"><color rgba="0.49 0.52 0.54 1"/></material>
+  <material name="black"><color rgba="0.055 0.060 0.065 1"/></material>
+  <material name="orange"><color rgba="0.99 0.36 0.035 1"/></material>
+  <material name="red"><color rgba="0.85 0.055 0.055 1"/></material>
+  <material name="lidar_blue"><color rgba="0.10 0.21 0.27 1"/></material>
+
+  <xacro:macro name="box_inertia" params="m lx ly lz">
+    <inertia ixx="${m*(ly*ly+lz*lz)/12.0}" ixy="0" ixz="0"
+             iyy="${m*(lx*lx+lz*lz)/12.0}" iyz="0"
+             izz="${m*(lx*lx+ly*ly)/12.0}"/>
+  </xacro:macro>
+  <xacro:macro name="wheel_inertia" params="m r w">
+    <inertia ixx="${m*(3*r*r+w*w)/12.0}" ixy="0" ixz="0"
+             iyy="${m*r*r/2.0}" iyz="0"
+             izz="${m*(3*r*r+w*w)/12.0}"/>
+  </xacro:macro>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0 0 0.131" rpy="0 0 0"/>
+      <mass value="8.28"/>
+      <xacro:box_inertia m="8.28" lx="0.53" ly="0.34" lz="0.15"/>
+    </inertial>
+    <!-- Original parametric swept-shell mesh; fits official 0.610x0.450x0.240 envelope. -->
+    <visual name="sculpted_outer_shell">
+      <geometry><mesh filename="package://mower_description/meshes/outer_shell_415x.stl" scale="1 1 1"/></geometry>
+      <material name="top_silver"/>
+    </visual>
+    <visual name="dark_lower_deck">
+      <origin xyz="0 0 0.093"/>
+      <geometry><box size="0.545 0.36 0.060"/></geometry>
+      <material name="black"/>
+    </visual>
+    <visual name="orange_front_accent">
+      <origin xyz="0.218 0 0.184" rpy="0 -0.14 0"/>
+      <geometry><box size="0.090 0.265 0.015"/></geometry>
+      <material name="orange"/>
+    </visual>
+    <visual name="top_control_panel">
+      <origin xyz="-0.035 0 0.218"/>
+      <geometry><cylinder radius="0.047" length="0.008"/></geometry>
+      <material name="black"/>
+    </visual>
+    <visual name="stop_button">
+      <origin xyz="-0.035 0 0.226"/>
+      <geometry><cylinder radius="0.027" length="0.010"/></geometry>
+      <material name="red"/>
+    </visual>
+    <visual name="virtual_cutting_disk">
+      <origin xyz="-0.005 0 0.059"/>
+      <geometry><cylinder radius="0.110" length="0.010"/></geometry>
+      <material name="orange"/>
+    </visual>
+    <!-- A simple collision hull, intentionally NOT the full decorative mesh. -->
+    <collision name="chassis_collision">
+      <origin xyz="0 0 0.137"/>
+      <geometry><box size="0.54 0.345 0.142"/></geometry>
+    </collision>
+  </link>
+
+  <xacro:macro name="rear_wheel" params="side sign">
+    <link name="${side}_drive_wheel_link">
+      <inertial>
+        <origin xyz="0 0 0"/>
+        <mass value="0.55"/>
+        <xacro:wheel_inertia m="0.55" r="${rear_r}" w="${rear_w}"/>
+      </inertial>
+      <visual>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${rear_r}" length="${rear_w}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <visual name="orange_wheel_hub">
+        <origin xyz="0 ${sign*0.0235} 0" rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="0.041" length="0.003"/></geometry>
+        <material name="orange"/>
+      </visual>
+      <collision>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${rear_r}" length="${rear_w}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${side}_drive_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${side}_drive_wheel_link"/>
+      <origin xyz="${rear_x} ${sign*track/2} ${rear_r}"/>
+      <axis xyz="0 1 0"/>
+      <dynamics damping="0.06" friction="0.0"/>
+    </joint>
+    <gazebo reference="${side}_drive_wheel_link">
+      <mu1>0.95</mu1><mu2>0.95</mu2>
+    </gazebo>
+  </xacro:macro>
+  <xacro:rear_wheel side="left" sign="1"/>
+  <xacro:rear_wheel side="right" sign="-1"/>
+
+  <!-- Simplified two swivel-caster assemblies: yaw swivel + passive rolling wheel.
+       This models key DOFs, not the manufacturer's undisclosed suspension geometry. -->
+  <xacro:macro name="front_caster" params="side sign">
+    <link name="${side}_caster_swivel_link">
+      <inertial>
+        <origin xyz="0 0 0"/>
+        <mass value="0.07"/>
+        <xacro:box_inertia m="0.07" lx="0.040" ly="0.035" lz="0.055"/>
+      </inertial>
+      <visual>
+        <origin xyz="0 0 -0.020"/>
+        <geometry><box size="0.035 0.030 0.055"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 -0.020"/>
+        <geometry><box size="0.025 0.025 0.040"/></geometry>
+      </collision>
+    </link>
+    <joint name="${side}_caster_swivel_joint" type="continuous">
+      <parent link="base_link"/><child link="${side}_caster_swivel_link"/>
+      <origin xyz="${front_x} ${sign*front_y} ${front_pivot_z}"/>
+      <axis xyz="0 0 1"/><dynamics damping="0.10" friction="0.0"/>
+    </joint>
+    <link name="${side}_caster_wheel_link">
+      <inertial>
+        <origin xyz="0 0 0"/><mass value="0.08"/>
+        <xacro:wheel_inertia m="0.08" r="${front_r}" w="${front_w}"/>
+      </inertial>
+      <visual>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${front_r}" length="${front_w}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${front_r}" length="${front_w}"/></geometry>
+      </collision>
+    </link>
+    <joint name="${side}_caster_roll_joint" type="continuous">
+      <parent link="${side}_caster_swivel_link"/><child link="${side}_caster_wheel_link"/>
+      <origin xyz="-0.016 0 -0.063"/>
+      <axis xyz="0 1 0"/><dynamics damping="0.015" friction="0"/>
+    </joint>
+    <gazebo reference="${side}_caster_wheel_link">
+      <mu1>0.50</mu1><mu2>0.50</mu2>
+    </gazebo>
+  </xacro:macro>
+  <xacro:front_caster side="left" sign="1"/>
+  <xacro:front_caster side="right" sign="-1"/>
+
+  <!-- Research-only 2D lidar retrofit: increases total height above factory envelope. -->
+  <link name="laser_link">
+    <inertial>
+      <origin xyz="0 0 0"/><mass value="0.02"/>
+      <xacro:box_inertia m="0.02" lx="0.055" ly="0.055" lz="0.042"/>
+    </inertial>
+    <visual>
+      <geometry><cylinder radius="0.028" length="0.040"/></geometry>
+      <material name="lidar_blue"/>
+    </visual>
+    <collision><geometry><cylinder radius="0.028" length="0.040"/></geometry></collision>
+  </link>
+  <joint name="laser_fixed_joint" type="fixed">
+    <parent link="base_link"/><child link="laser_link"/>
+    <origin xyz="0.100 0 0.272"/>
+  </joint>
+  <!-- Massless logical IMU frame; attached to the chassis. -->
+  <link name="imu_link"/>
+  <joint name="imu_fixed_joint" type="fixed">
+    <parent link="base_link"/><child link="imu_link"/>
+    <origin xyz="0 0 0.148"/>
+  </joint>
+
+  <!-- Gazebo Fortress plugin names: NOT Harmonic (gz-sim-*) names. -->
+  <gazebo>
+    <plugin filename="ignition-gazebo-diff-drive-system"
+            name="ignition::gazebo::systems::DiffDrive">
+      <left_joint>left_drive_joint</left_joint>
+      <right_joint>right_drive_joint</right_joint>
+      <wheel_separation>${track}</wheel_separation>
+      <wheel_radius>${rear_r}</wheel_radius>
+      <topic>/cmd_vel</topic>
+      <odom_topic>/mower/odometry</odom_topic>
+      <tf_topic>/mower/odom_tf</tf_topic>
+      <frame_id>odom</frame_id>
+      <child_frame_id>base_link</child_frame_id>
+      <odom_publish_frequency>30</odom_publish_frequency>
+      <max_linear_velocity>2.60</max_linear_velocity>
+      <min_linear_velocity>-1.80</min_linear_velocity>
+      <max_angular_velocity>1.50</max_angular_velocity>
+      <min_angular_velocity>-1.50</min_angular_velocity>
+      <max_linear_acceleration>2.20</max_linear_acceleration>
+      <min_linear_acceleration>-3.00</min_linear_acceleration>
+      <max_angular_acceleration>3.20</max_angular_acceleration>
+      <min_angular_acceleration>-3.20</min_angular_acceleration>
+    </plugin>
+    <plugin filename="ignition-gazebo-joint-state-publisher-system"
+            name="ignition::gazebo::systems::JointStatePublisher">
+      <topic>/mower/joint_state</topic>
+      <update_rate>30</update_rate>
+      <joint_name>left_drive_joint</joint_name>
+      <joint_name>right_drive_joint</joint_name>
+      <joint_name>left_caster_swivel_joint</joint_name>
+      <joint_name>right_caster_swivel_joint</joint_name>
+      <joint_name>left_caster_roll_joint</joint_name>
+      <joint_name>right_caster_roll_joint</joint_name>
+    </plugin>
+  </gazebo>
+  <gazebo reference="laser_link">
+    <sensor name="mower_lidar" type="gpu_lidar">
+      <always_on>true</always_on><visualize>false</visualize><update_rate>12</update_rate>
+      <topic>/scan</topic><gz_frame_id>laser_link</gz_frame_id>
+      <lidar>
+        <scan><horizontal>
+          <samples>720</samples><resolution>1</resolution>
+          <min_angle>-${pi}</min_angle><max_angle>${pi}</max_angle>
+        </horizontal></scan>
+        <range><min>0.15</min><max>10.0</max><resolution>0.01</resolution></range>
+        <noise><type>gaussian</type><mean>0</mean><stddev>0.008</stddev></noise>
+      </lidar>
+    </sensor>
+  </gazebo>
+  <gazebo reference="imu_link">
+    <sensor name="mower_imu" type="imu">
+      <always_on>true</always_on><update_rate>100</update_rate>
+      <topic>/imu</topic><gz_frame_id>imu_link</gz_frame_id>
+      <imu>
+        <angular_velocity>
+          <x><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev></noise></x>
+          <y><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev></noise></y>
+          <z><noise type="gaussian"><mean>0</mean><stddev>0.003</stddev></noise></z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x><noise type="gaussian"><mean>0</mean><stddev>0.06</stddev></noise></x>
+          <y><noise type="gaussian"><mean>0</mean><stddev>0.06</stddev></noise></y>
+          <z><noise type="gaussian"><mean>0</mean><stddev>0.06</stddev></noise></z>
+        </linear_acceleration>
+      </imu>
+    </sensor>
+  </gazebo>
+</robot>
