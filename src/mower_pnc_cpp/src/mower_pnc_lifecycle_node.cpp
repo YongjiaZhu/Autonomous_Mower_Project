@@ -27,6 +27,7 @@
 #include "mower_core/ekf_2d.hpp"
 #include "mower_core/grid_map.hpp"
 #include "mower_core/local_planners.hpp"
+#include "mower_core/obstacle_tracker.hpp"
 #include "mower_core/safety_fsm.hpp"
 #include "mower_core/types.hpp"
 
@@ -448,7 +449,17 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
       }
     }
 
+    // Feed full 2D LaserScan into pure C++17 LidarObstacleTracker (ESDF bg subtraction + clustering + 4D CV-KF)
+    LaserScan2D scan2d;
+    scan2d.angle_min = msg->angle_min;
+    scan2d.angle_increment = msg->angle_increment;
+    scan2d.range_min = msg->range_min;
+    scan2d.range_max = msg->range_max;
+    scan2d.ranges.assign(msg->ranges.begin(), msg->ranges.end());
+
     std::lock_guard<std::mutex> lk(state_mtx_);
+    const double scan_dt = (last_scan_mono_s_ > 0.0) ? clampVal(now - last_scan_mono_s_, 0.02, 0.30) : 0.10;
+    tracked_dynamic_obstacles_ = lidar_tracker_.update(scan2d, est_pose, map_, scan_dt);
     min_front_scan_m_ = min_front;
     dynamic_scan_pts_ = std::move(local_pts);
     last_scan_mono_s_ = now;
@@ -783,6 +794,8 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
   double pitch_rad_{0.0};
   double min_front_scan_m_{10.0};
   std::vector<Eigen::Vector2d> dynamic_scan_pts_;
+  LidarObstacleTracker lidar_tracker_;
+  std::vector<DynamicObstacle> tracked_dynamic_obstacles_;
   double last_imu_mono_s_{0.0};
   double last_odom_mono_s_{0.0};
   double last_scan_mono_s_{0.0};

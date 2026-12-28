@@ -47,7 +47,7 @@
   <tr>
     <td align="center" width="50%">
       <img src="images/demo_gazebo_3d_mowing.gif" width="420"><br>
-      <b>动态演示 1：Gazebo Fortress 3D 完整半庭院闭环自主割草（42 段沿边+牛耕条带，南半庭院实割 90.6%）</b>
+      <b>动态演示 1：Gazebo Fortress 3D 完整半庭院闭环自主割草（42 段沿边+牛耕条带，南半庭院实割 94.4%）</b>
     </td>
     <td align="center" width="50%">
       <img src="images/demo_avoid_and_rtk.gif" width="420"><br>
@@ -58,14 +58,14 @@
 
 高清 MP4 完整演示视频（存放在 [`videos/`](videos/) 目录）：
 
-- ▶️ [点击查看演示视频 1：Gazebo Fortress 3D 完整半庭院自主割草闭环 · 42 段条带实割 90.6%（MP4）](videos/01_gazebo_3d_golden_yard_mowing.mp4)
+- ▶️ [点击查看演示视频 1：Gazebo Fortress 3D 完整半庭院自主割草闭环 · 42 段条带实割 94.4%（MP4）](videos/01_gazebo_3d_golden_yard_mowing.mp4)
 - ▶️ [点击查看演示视频 2：415X 割草机近景轨迹跟踪与转弯姿态控制（MP4）](videos/02_gazebo_3d_closeup_tracking.mp4)
 - ▶️ [点击查看演示视频 3：突发障碍 D* Lite / DWA 绕行、单周期安全断刀与树冠 RTK 失锁 EKF 融合（MP4）](videos/03_key_highlights_avoid_and_rtk.mp4)
-- ▶️ [点击查看演示视频 4：**Gazebo Fortress 3D 独立侧向横穿动态障碍最小绕行避障（额外绕行仅 +4.0%）+ 平滑回归原路线 + 刀盘联锁停转（MP4）**](videos/04_gazebo_dynamic_avoid_slope_blade.mp4)
+- ▶️ [点击查看演示视频 4：**Gazebo Fortress 3D 独立侧向横穿动态障碍最小绕行避障（基于真实 /scan 4D-KF 追踪 · 额外绕行仅 +4.1%）+ 平滑回归原路线 + 刀盘联锁停转（MP4）**](videos/04_gazebo_dynamic_avoid_slope_blade.mp4)
 
 <p align="center">
   <img src="images/demo_gazebo_dynamic_avoid.gif" width="680"><br>
-  <b>动态演示 3：Gazebo Fortress 3D 独立侧向横穿动态避障 —— 正常直行中侧方障碍垂直冲出（+Y 绝不跟随）→ C++17 Frenet 最小绕行平滑转弯（最大横偏 0.50 m / 额外绕行 +4.0%）+ 刀盘安全停转（38→0 rad/s）→ 平滑回归原规划路线（终点偏差 0.01 m）</b>
+  <b>动态演示 3：Gazebo Fortress 3D 独立侧向横穿动态避障 —— 正常直行中侧方障碍垂直冲出（+Y 绝不跟随）→ C++17 Frenet 最小绕行平滑转弯（最大横偏 0.50 m / 真实 /scan 4D-KF 追踪 · 额外绕行 +4.1%）+ 刀盘安全停转（38→0 rad/s）→ 平滑回归原规划路线（终点偏差 0.01 m）</b>
 </p>
 
 ---

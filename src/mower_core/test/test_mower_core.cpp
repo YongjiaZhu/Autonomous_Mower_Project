@@ -8,6 +8,7 @@
 #include "mower_core/local_planners.hpp"
 #include "mower_core/qp_solver.hpp"
 #include "mower_core/frenet_st_planner.hpp"
+#include "mower_core/obstacle_tracker.hpp"
 #include "mower_core/global_planners.hpp"
 #include "mower_core/safety_fsm.hpp"
 #include "mower_core/trajectory_optimizer.hpp"
@@ -641,4 +642,144 @@ TEST(LocalizationHandoverTest, LaserLocalizationTakesOverUnderTreeRtkOutage) {
   const bool accepted = ekf.updateRtkPosition(Eigen::Vector2d(3.75, 0.0), /*float_degraded=*/true);
   EXPECT_TRUE(accepted);
   EXPECT_LT(ekf.positionStdM(), std_before);
+}
+
+
+namespace {
+// Helper: synthesize a realistic 360-deg 2D LiDAR scan ray-cast against static walls + optional circular moving obstacle
+LaserScan2D simulateScan2D(const Pose2D& robot,
+                           const GridMap& map,
+                           double obs_x, double obs_y, double obs_r, bool has_obs,
+                           double noise_amp = 0.0) {
+  LaserScan2D scan;
+  scan.angle_min = -3.14159265;
+  scan.angle_increment = 2.0 * 3.14159265 / 360.0;
+  scan.range_min = 0.12;
+  scan.range_max = 8.0;
+  scan.ranges.assign(360, 8.0);
+
+  const double c = std::cos(robot.yaw);
+  const double s = std::sin(robot.yaw);
+  const double lx = robot.x + c * 0.100;
+  const double ly = robot.y + s * 0.100;
+
+  for (int i = 0; i < 360; ++i) {
+    const double ang = robot.yaw + scan.angle_min + i * scan.angle_increment;
+    const double dx = std::cos(ang);
+    const double dy = std::sin(ang);
+    double best_r = scan.range_max;
+
+    // Static map ray-march
+    for (double r = 0.20; r < best_r; r += 0.05) {
+      const GridIndex gi = map.worldToCell(Eigen::Vector2d(lx + r * dx, ly + r * dy));
+      if (!map.inBounds(gi.row, gi.col)) {
+        best_r = r;
+        break;
+      }
+      if (map.isRawBlocked(gi.row, gi.col)) {
+        best_r = r;
+        break;
+      }
+    }
+
+    // Analytic ray-circle intersection for dynamic obstacle
+    if (has_obs) {
+      const double fx = lx - obs_x;
+      const double fy = ly - obs_y;
+      const double b = 2.0 * (fx * dx + fy * dy);
+      const double cc = fx * fx + fy * fy - obs_r * obs_r;
+      const double disc = b * b - 4.0 * cc;
+      if (disc >= 0.0) {
+        const double t_hit = (-b - std::sqrt(disc)) * 0.5;
+        if (t_hit >= scan.range_min && t_hit < best_r) {
+          // Deterministic small alternating measurement noise
+          const double n = noise_amp * ((i % 2 == 0) ? 1.0 : -1.0);
+          best_r = std::max(scan.range_min, t_hit + n);
+        }
+      }
+    }
+    scan.ranges[i] = best_r;
+  }
+  return scan;
+}
+}  // namespace
+
+TEST(LidarTrackerTest, RejectsStaticMapBackgroundZeroFalsePositives) {
+  GridMap map(100, 80, 0.10, Eigen::Vector2d(-5.0, -4.0));
+  // Add static border walls + interior flowerbed
+  for (int c = 0; c < 100; ++c) { map.setRawObstacle(0, c, true); map.setRawObstacle(79, c, true); }
+  for (int r = 0; r < 80; ++r) { map.setRawObstacle(r, 0, true); map.setRawObstacle(r, 99, true); }
+  for (int r = 16; r <= 24; ++r) {
+    for (int c = 68; c <= 78; ++c) map.setRawObstacle(r, c, true);
+  }
+  map.rebuildDistanceAndInflation(0.35);
+
+  LidarObstacleTracker tracker;
+  const Pose2D ego{-2.0, -1.0, 0.0};
+  for (int k = 0; k < 5; ++k) {
+    const auto scan = simulateScan2D(ego, map, 0.0, 0.0, 0.25, /*has_obs=*/false);
+    const auto dyn = tracker.update(scan, ego, map, 0.10);
+    EXPECT_TRUE(dyn.empty());
+  }
+  EXPECT_EQ(tracker.lastForegroundPoints(), 0);
+}
+
+TEST(LidarTrackerTest, TracksIndependentCrossingObstacleVelocity4dKf) {
+  GridMap map(100, 80, 0.10, Eigen::Vector2d(-5.0, -4.0));
+  for (int c = 0; c < 100; ++c) { map.setRawObstacle(0, c, true); map.setRawObstacle(79, c, true); }
+  for (int r = 0; r < 80; ++r) { map.setRawObstacle(r, 0, true); map.setRawObstacle(r, 99, true); }
+  map.rebuildDistanceAndInflation(0.35);
+
+  LidarObstacleTracker tracker;
+  const double dt = 0.10;
+  const double true_vx = 0.0;
+  const double true_vy = 0.62;
+  double ox = -0.15, oy = -2.80;
+  std::vector<DynamicObstacle> dyn;
+
+  for (int k = 0; k < 25; ++k) {
+    const Pose2D ego{-3.2 + 0.06 * k, -1.0, 0.0};
+    const auto scan = simulateScan2D(ego, map, ox, oy, 0.24, /*has_obs=*/true, /*noise_amp=*/0.012);
+    dyn = tracker.update(scan, ego, map, dt);
+    ox += true_vx * dt;
+    oy += true_vy * dt;
+  }
+
+  ASSERT_EQ(dyn.size(), 1u);
+  const double final_ox = -0.15 + true_vx * 24 * dt;
+  const double final_oy = -2.80 + true_vy * 24 * dt;
+  EXPECT_NEAR(dyn[0].x, final_ox, 0.26);  // LiDAR sees near surface shifted slightly toward ego
+  EXPECT_NEAR(dyn[0].y, final_oy, 0.16);
+  EXPECT_NEAR(dyn[0].vx, true_vx, 0.08);
+  EXPECT_NEAR(dyn[0].vy, true_vy, 0.08);
+  EXPECT_LT(tracker.lastComputeMs(), 2.0);
+}
+
+TEST(LidarTrackerTest, EndToEndLidarToFrenetStDynamicAvoidance) {
+  GridMap map(100, 80, 0.10, Eigen::Vector2d(-5.0, -4.0));
+  for (int c = 0; c < 100; ++c) { map.setRawObstacle(0, c, true); map.setRawObstacle(79, c, true); }
+  for (int r = 0; r < 80; ++r) { map.setRawObstacle(r, 0, true); map.setRawObstacle(r, 99, true); }
+  map.rebuildDistanceAndInflation(0.35);
+
+  std::vector<Eigen::Vector2d> ref_pts;
+  for (int i = 0; i <= 70; ++i) ref_pts.emplace_back(-3.5 + 0.10 * i, -1.0);
+  FrenetReferenceLine ref_line(ref_pts);
+
+  LidarObstacleTracker tracker;
+  double ox = -0.15, oy = -2.50;
+  std::vector<DynamicObstacle> tracked;
+  Pose2D ego{-2.40, -1.0, 0.0};
+  for (int k = 0; k < 15; ++k) {
+    ego.x = -2.40 + 0.06 * k;
+    const auto scan = simulateScan2D(ego, map, ox, oy, 0.25, true, 0.01);
+    tracked = tracker.update(scan, ego, map, 0.10);
+    oy += 0.60 * 0.10;
+  }
+  ASSERT_FALSE(tracked.empty());
+
+  FrenetStPlanner planner;
+  const auto res = planner.plan(map, ref_line, ego, 0.65, tracked);
+  EXPECT_TRUE(res.success);
+  EXPECT_FALSE(res.best_path.empty());
+  EXPECT_LT(res.compute_ms + tracker.lastComputeMs(), 3.0);
 }

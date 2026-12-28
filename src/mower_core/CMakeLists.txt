@@ -25,6 +25,7 @@ add_library(${PROJECT_NAME} SHARED
   src/trajectory_optimizer.cpp
   src/global_planners.cpp
   src/frenet_st_planner.cpp
+  src/obstacle_tracker.cpp
 )
 
 target_include_directories(${PROJECT_NAME}
