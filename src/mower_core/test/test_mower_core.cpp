@@ -7,7 +7,10 @@
 #include "mower_core/grid_map.hpp"
 #include "mower_core/local_planners.hpp"
 #include "mower_core/qp_solver.hpp"
+#include "mower_core/frenet_st_planner.hpp"
+#include "mower_core/global_planners.hpp"
 #include "mower_core/safety_fsm.hpp"
+#include "mower_core/trajectory_optimizer.hpp"
 #include "mower_core/types.hpp"
 
 #include <algorithm>
@@ -354,4 +357,260 @@ TEST(FullGoldenYardSilTest, CompletesFullYardCoverageOver92PercentWithSlipAndTre
   EXPECT_LT(sim_time_s / 60.0, 10.0);  // Fits right inside user's 5-10 minute target!
 }
 
+TEST(CoverageTest, AllPlannedSegmentsStayInsideInflatedFreeSpace) {
+  GridMap map = GridMap::fromSdfFile(goldenYardPath(), 0.05, 0.45);
+  const Eigen::Vector2d start_xy(-2.8, -2.2);
+
+  CoverageConfig gcfg;
+  gcfg.enable_two_opt_tsp = false;
+  const CoveragePlan greedy = BcdCoveragePlanner(gcfg).plan(map, start_xy);
+  ASSERT_TRUE(greedy.success);
+
+  CoverageConfig ocfg;
+  ocfg.enable_two_opt_tsp = true;
+  const CoveragePlan opt = BcdCoveragePlanner(ocfg).plan(map, start_xy);
+  ASSERT_TRUE(opt.success);
+
+  auto count_bad_segments = [&](const CoveragePlan& p) {
+    int bad = 0;
+    for (const auto& leg : p.legs) {
+      if (leg.waypoints.size() < 2) {
+        ++bad;
+        continue;
+      }
+      for (size_t i = 1; i < leg.waypoints.size(); ++i) {
+        if (!map.isSegmentFree(leg.waypoints[i - 1], leg.waypoints[i])) ++bad;
+      }
+    }
+    return bad;
+  };
+
+  EXPECT_EQ(count_bad_segments(greedy), 0);
+  EXPECT_EQ(count_bad_segments(opt), 0);
+  EXPECT_LT(opt.transit_length_m, greedy.transit_length_m);
+}
+
+TEST(FullGoldenYardSilTest, ZeroChassisOverlapsAcrossSpeedAndSlipSweep) {
+  GridMap map = GridMap::fromSdfFile(goldenYardPath(), 0.05, 0.45);
+  RobotFootprint fp;
+  const Eigen::Vector2d start_xy(-2.8, -2.2);
+  const CoveragePlan plan = BcdCoveragePlanner().plan(map, start_xy);
+  ASSERT_TRUE(plan.success);
+
+  const double dt = 0.05;
+  for (double max_v : {0.85, 0.90}) {
+    for (double slip_val : {-0.05, -0.025, 0.0, 0.025, 0.05}) {
+      MpcConfig mcfg;
+      mcfg.max_speed = max_v;
+      OsqpMpcController mpc(mcfg);
+      EkfLocalizer2D ekf;
+      Pose2D truth{start_xy.x(), start_xy.y(), 0.0};
+      ekf.reset(truth, 0.0);
+      CoverageTracker tracker(map, start_xy, fp.blade_width);
+
+      size_t legs_done = 0;
+      int step_overlaps = 0;
+      int substep_overlaps = 0;
+      double max_ekf_err = 0.0;
+
+      for (const auto& leg : plan.legs) {
+        ASSERT_GE(leg.waypoints.size(), 2u);
+        mpc.setPath(leg.waypoints);
+        bool leg_done = false;
+        for (int step = 0; step < 3000; ++step) {
+          const bool under_tree = std::hypot(truth.x - (-2.4), truth.y - 2.15) < 1.15;
+          const Pose2D est = ekf.pose();
+          max_ekf_err = std::max(max_ekf_err, std::hypot(est.x - truth.x, est.y - truth.y));
+          ControlCommand cmd = mpc.compute(est, dt);
+          if (under_tree && ekf.positionStdM() > 0.12) cmd.v *= 0.70;
+          if (cmd.goal_reached) {
+            leg_done = true;
+            break;
+          }
+          const Pose2D prev = truth;
+          const double slip = (truth.y > 0.5) ? slip_val : 0.0;
+          truth.x += (cmd.v * std::cos(truth.yaw) - slip * std::sin(truth.yaw)) * dt;
+          truth.y += (cmd.v * std::sin(truth.yaw) + slip * std::cos(truth.yaw)) * dt;
+          truth.yaw = wrapAngle(truth.yaw + cmd.omega * dt);
+
+          if (!map.isPoseCollisionFree(truth, fp, 0.0)) ++step_overlaps;
+          for (int s = 1; s < 5; ++s) {
+            const double t = static_cast<double>(s) / 5.0;
+            const Pose2D mid{prev.x + t * (truth.x - prev.x),
+                             prev.y + t * (truth.y - prev.y),
+                             prev.yaw + t * wrapAngle(truth.yaw - prev.yaw)};
+            if (!map.isPoseCollisionFree(mid, fp, 0.0)) {
+              ++substep_overlaps;
+              break;
+            }
+          }
+
+          ekf.predictImu(cmd.omega + 0.008, dt);
+          ekf.updateWheelSpeed(cmd.v);
+          if (!under_tree && (step % 4 == 0)) {
+            ekf.updateRtkPosition(Eigen::Vector2d(truth.x, truth.y));
+          }
+          if (leg.blade_on) {
+            tracker.markSegment(Eigen::Vector2d(prev.x, prev.y),
+                                Eigen::Vector2d(truth.x, truth.y));
+          }
+        }
+        if (leg_done) ++legs_done;
+      }
+
+      EXPECT_EQ(legs_done, plan.legs.size()) << "v=" << max_v << " slip=" << slip_val;
+      EXPECT_EQ(step_overlaps, 0) << "v=" << max_v << " slip=" << slip_val;
+      EXPECT_EQ(substep_overlaps, 0) << "v=" << max_v << " slip=" << slip_val;
+      EXPECT_LT(max_ekf_err, 0.25) << "v=" << max_v << " slip=" << slip_val;
+      EXPECT_GT(tracker.coveragePercent(), 94.0) << "v=" << max_v << " slip=" << slip_val;
+    }
+  }
+}
+
 }  // namespace
+
+
+TEST(RosMapYamlLoaderTest, LoadsRealSlamToolboxPgmMapWithoutSdf) {
+  const std::string yaml_path = std::string(MOWER_WS_ROOT) + "/maps/garden_slam_auto_latest.yaml";
+  GridMap slam_map = GridMap::fromRosMapYaml(yaml_path, 0.35, true);
+  EXPECT_GT(slam_map.width(), 100);
+  EXPECT_GT(slam_map.height(), 100);
+  EXPECT_GT(slam_map.countFreeCells(), 1000);
+  EXPECT_NEAR(slam_map.resolution(), 0.05, 1e-3);
+}
+
+TEST(QpTrajectoryOptimizerTest, SmoothsSharpCornersAndEnforcesCurvatureSpeedLimits) {
+  const std::string sdf = std::string(MOWER_WS_ROOT) + "/src/mower_gazebo/worlds/golden_yard.sdf";
+  GridMap map = GridMap::fromSdfFile(sdf, 0.05, 0.45);
+  ClassicAStarPlanner astar;
+  const auto raw = astar.plan(map, Pose2D{-2.8, -2.2, 0.0}, Pose2D{2.2, 2.0, 0.0});
+  ASSERT_TRUE(raw.success);
+
+  QpPathSmoother smoother;
+  SpeedProfileConfig scfg;
+  scfg.v_cruise = 0.85;
+  scfg.max_lateral_accel = 0.40;
+  const auto opt = smoother.smoothAndProfile(map, raw.path, scfg);
+  ASSERT_TRUE(opt.success);
+  EXPECT_TRUE(opt.collision_free);
+  EXPECT_LT(opt.smooth_kappa_sq_integral, opt.raw_kappa_sq_integral * 0.50);
+  EXPECT_LT(opt.qp_ms, 50.0);
+  ASSERT_GE(opt.trajectory.size(), 5u);
+  EXPECT_NEAR(opt.trajectory.front().v, 0.0, 0.05);
+  EXPECT_NEAR(opt.trajectory.back().v, 0.0, 0.05);
+  EXPECT_GT(opt.total_time_s, 3.0);
+  for (const auto& pt : opt.trajectory) {
+    EXPECT_LE(pt.v, scfg.v_cruise + 1e-4);
+  }
+}
+
+TEST(GlobalPlannersTest, DijkstraAStarThetaStarJpsAgreeOnOpenCorridorMap) {
+  const int w = 100, h = 80;
+  std::vector<uint8_t> occ(w * h, 0);
+  for (int x = 0; x < w; ++x) { occ[x] = 1; occ[(h - 1) * w + x] = 1; }
+  for (int y = 0; y < h; ++y) { occ[y * w] = 1; occ[y * w + (w - 1)] = 1; }
+  for (int y = 10; y < 58; ++y) occ[y * w + 48] = 1;  // Central wall with upper gate
+  GridMap map = GridMap::fromOccupancyMatrix(w, h, 0.10, Eigen::Vector2d(0.0, 0.0), occ, 0.25);
+
+  const Pose2D start{1.5, 2.0, 0.0};
+  const Pose2D goal{8.2, 2.2, 0.0};
+
+  GridPlannerOptions raw_opts;
+  raw_opts.use_clearance_penalty = false;
+  DijkstraPlanner dij(raw_opts);
+  ClassicAStarPlanner ast(raw_opts);
+  ThetaStarPlanner tht(raw_opts);
+  JpsPlanner jps;
+
+  const auto r_d = dij.plan(map, start, goal);
+  const auto r_a = ast.plan(map, start, goal);
+  const auto r_t = tht.plan(map, start, goal);
+  const auto r_j = jps.plan(map, start, goal);
+
+  ASSERT_TRUE(r_d.success);
+  ASSERT_TRUE(r_a.success);
+  ASSERT_TRUE(r_t.success);
+  ASSERT_TRUE(r_j.success);
+  EXPECT_LT(r_a.expanded_nodes, r_d.expanded_nodes);
+  EXPECT_LT(r_j.expanded_nodes, r_a.expanded_nodes);
+  EXPECT_LE(r_t.length_m, r_a.length_m + 0.05);
+  EXPECT_NEAR(r_j.length_m, r_a.length_m, 0.45);
+}
+
+TEST(GlobalPlannersTest, RrtStarFindsCollisionFreePathAroundUTrap) {
+  const int w = 100, h = 80;
+  std::vector<uint8_t> occ(w * h, 0);
+  for (int x = 0; x < w; ++x) { occ[x] = 1; occ[(h - 1) * w + x] = 1; }
+  for (int y = 0; y < h; ++y) { occ[y * w] = 1; occ[y * w + (w - 1)] = 1; }
+  // U-shaped trap facing start
+  for (int y = 24; y <= 56; ++y) occ[y * w + 55] = 1;
+  for (int x = 35; x <= 55; ++x) { occ[24 * w + x] = 1; occ[56 * w + x] = 1; }
+  GridMap map = GridMap::fromOccupancyMatrix(w, h, 0.10, Eigen::Vector2d(0.0, 0.0), occ, 0.25);
+
+  RrtStarConfig rcfg;
+  rcfg.max_iterations = 3500;
+  rcfg.seed = 7;
+  RrtStarPlanner rrt(rcfg);
+  const auto res = rrt.plan(map, Pose2D{2.2, 4.0, 0.0}, Pose2D{7.8, 4.0, 0.0});
+  ASSERT_TRUE(res.success);
+  for (size_t i = 1; i < res.path.size(); ++i) {
+    EXPECT_TRUE(map.isSegmentFree(res.path[i - 1], res.path[i]));
+  }
+}
+
+TEST(GlobalPlannersTest, HybridAStarProducesKinematicSE2PathWithFootprintSafety) {
+  const int w = 100, h = 80;
+  std::vector<uint8_t> occ(w * h, 0);
+  for (int x = 0; x < w; ++x) { occ[x] = 1; occ[(h - 1) * w + x] = 1; }
+  for (int y = 0; y < h; ++y) { occ[y * w] = 1; occ[y * w + (w - 1)] = 1; }
+  // Reverse dock bay walls
+  for (int x = 68; x <= 90; ++x) { occ[30 * w + x] = 1; occ[52 * w + x] = 1; }
+  GridMap map = GridMap::fromOccupancyMatrix(w, h, 0.10, Eigen::Vector2d(0.0, 0.0), occ, 0.25);
+
+  HybridAStarConfig hcfg;
+  hcfg.allow_reverse = true;
+  HybridAStarPlanner ha(hcfg);
+  const auto res = ha.plan(map, Pose2D{2.0, 2.2, 0.0}, Pose2D{7.6, 4.1, 3.14159});
+  ASSERT_TRUE(res.success);
+  ASSERT_GE(res.poses.size(), 4u);
+  for (const auto& pose : res.poses) {
+    EXPECT_TRUE(map.isPoseCollisionFree(pose, hcfg.footprint, hcfg.footprint_margin_m));
+  }
+}
+
+TEST(FrenetStPlannerTest, SelectsSafeLateralOffsetAndComputesStYieldDecision) {
+  const int w = 120, h = 60;
+  std::vector<uint8_t> occ(w * h, 0);
+  for (int x = 0; x < w; ++x) { occ[x] = 1; occ[(h - 1) * w + x] = 1; }
+  for (int y = 0; y < h; ++y) { occ[y * w] = 1; occ[y * w + (w - 1)] = 1; }
+  GridMap map = GridMap::fromOccupancyMatrix(w, h, 0.10, Eigen::Vector2d(0.0, 0.0), occ, 0.20);
+
+  std::vector<Eigen::Vector2d> ref_pts;
+  for (int i = 0; i <= 80; ++i) ref_pts.emplace_back(1.0 + i * 0.10, 3.0);
+  FrenetReferenceLine ref(ref_pts);
+
+  // Pedestrians crossing straight across corridor at x=3.2m
+  std::vector<DynamicObstacle> dyn_obs = {
+      DynamicObstacle{1, 3.2, 2.2, 0.0, 0.45, 0.35},
+  };
+  FrenetStPlanner planner;
+  const auto res = planner.plan(map, ref, Pose2D{1.0, 3.0, 0.0}, 0.65, dyn_obs);
+  ASSERT_TRUE(res.success);
+  EXPECT_FALSE(res.st_profile.empty());
+  EXPECT_LT(res.compute_ms, 15.0);
+  EXPECT_TRUE(res.decision == "OVERTAKE_BYPASS" || res.decision == "YIELD_FOLLOW" ||
+              res.decision == "STOP_WAIT" || res.decision == "CRUISE");
+}
+
+TEST(GlobalPlannersTest, FullGoldenYardQpPipelineZeroCollisions) {
+  const std::string sdf = std::string(MOWER_WS_ROOT) + "/src/mower_gazebo/worlds/golden_yard.sdf";
+  GridMap map = GridMap::fromSdfFile(sdf, 0.05, 0.45);
+  JpsPlanner jps;
+  const auto raw = jps.plan(map, Pose2D{-2.8, -2.2, 0.0}, Pose2D{2.2, 2.0, 0.0});
+  ASSERT_TRUE(raw.success);
+  QpPathSmoother sm;
+  const auto opt = sm.smoothAndProfile(map, raw.path);
+  ASSERT_TRUE(opt.success);
+  EXPECT_TRUE(opt.collision_free);
+  EXPECT_GT(opt.min_clearance_m, 0.35);
+}

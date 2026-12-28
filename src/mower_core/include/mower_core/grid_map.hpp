@@ -24,6 +24,24 @@ class GridMap {
                              double inflation_radius = 0.45,
                              double margin_bounds = 0.40);
 
+  /**
+   * Load a real ROS 2 map_server / slam_toolbox occupancy grid (.yaml + .pgm P2/P5).
+   * Eliminates dependency on simulator ground-truth SDF files.
+   */
+  static GridMap fromRosMapYaml(const std::string& yaml_path,
+                                double inflation_radius = 0.45,
+                                bool unknown_as_obstacle = true);
+
+  /**
+   * Construct a GridMap directly from a row-major binary occupancy buffer (1 = blocked).
+   */
+  static GridMap fromOccupancyMatrix(int width,
+                                     int height,
+                                     double resolution,
+                                     Eigen::Vector2d origin,
+                                     const std::vector<uint8_t>& blocked,
+                                     double inflation_radius = 0.45);
+
   int width() const noexcept { return width_; }
   int height() const noexcept { return height_; }
   double resolution() const noexcept { return resolution_; }
@@ -44,6 +62,7 @@ class GridMap {
   float clearanceWorld(const Eigen::Vector2d& xy) const noexcept;
 
   void setRawObstacle(int row, int col, bool occupied = true);
+  void setLawnCell(int row, int col, bool is_lawn = true);
   void addKeepoutBox(double xmin, double xmax, double ymin, double ymax);
   void rebuildDistanceAndInflation(double inflation_radius);
 

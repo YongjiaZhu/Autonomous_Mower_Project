@@ -15,14 +15,29 @@ jobs:
         run: |
           apt-get update
           apt-get install -y libeigen3-dev ros-humble-ament-cmake-gtest ros-humble-nav-msgs ros-humble-sensor-msgs ros-humble-visualization-msgs ros-humble-rclcpp-lifecycle
-      - name: Build C++17 Core & ROS 2 Lifecycle PNC
+      - name: Build C++17 Core & ROS 2 Lifecycle PNC (Release)
         run: |
           source /opt/ros/humble/setup.bash
           colcon build --packages-select mower_gazebo mower_core mower_pnc_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
-      - name: Run GoogleTest Suite & Enterprise Benchmarks
+      - name: Run 18 GoogleTests & Full-Stack Benchmarks
         run: |
           source /opt/ros/humble/setup.bash
           source install/setup.bash
           colcon test --packages-select mower_core --event-handlers console_direct+
           colcon test-result --verbose
-          ./build/mower_pnc_cpp/run_enterprise_benchmarks
+          ./install/mower_pnc_cpp/lib/mower_pnc_cpp/run_planning_suite_benchmarks /tmp/ci_plan_csv
+
+  asan_ubsan:
+    runs-on: ubuntu-22.04
+    container: ros:humble-ros-base-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Eigen3 and GTest
+        run: |
+          apt-get update
+          apt-get install -y libeigen3-dev ros-humble-ament-cmake-gtest
+      - name: Build & Run Core Tests with ASan + UBSan
+        run: |
+          source /opt/ros/humble/setup.bash
+          colcon build --packages-select mower_core --cmake-args -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ./build/mower_core/test_mower_core --gtest_brief=1

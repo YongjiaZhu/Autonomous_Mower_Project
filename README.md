@@ -1,4 +1,10 @@
-# 基于现代 C++17 与 ROS2 Humble 的智能割草机器人全覆盖规划、增量避障与抗滑移鲁棒控制系统
+# 基于现代 C++17 与 ROS2 Humble 的无人系统全栈路径规划、轨迹优化与鲁棒控制系统（415X 验证平台）
+
+[![ROS 2 Humble C++17 CI](https://github.com/YongjiaZhu/Autonomous_Mower_Project/actions/workflows/ros2_ci.yml/badge.svg)](https://github.com/YongjiaZhu/Autonomous_Mower_Project/actions/workflows/ros2_ci.yml)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)
+![ROS2 Humble](https://img.shields.io/badge/ROS2-Humble-22314E.svg)
+![GTest](https://img.shields.io/badge/GTest-18%2F18%20Passing-brightgreen.svg)
+![ASan/UBSan](https://img.shields.io/badge/ASan%2FUBSan-0%20Leaks%20%7C%200%20UB-success.svg)
 
 <p align="center">
   <img src="images/01_golden_yard_3d_overview.png" width="850">
@@ -217,9 +223,76 @@ stateDiagram-v2
 
 ---
 
+---
+
+### 4.5 前端 C++17 六大全局规划器统一框架横评（含零 SDF 真实 `slam_toolbox` 地图）
+
+为摆脱单一启发式或理想仿真真值依赖，在 `src/mower_core` 中抽象统一接口 `IGlobalPlanner`，将 **`Dijkstra`、`A*`、`Theta*`（Any-Angle 视线优化）、`JPS`（Jump Point Search，无穿角强制邻居修剪）、`RRT*` 与非完整运动学 `Hybrid A*`（SE(2) 倒车原语 + `610×450 mm` 有向矩形足迹校验）** 全部以纯 C++17 实现，并在 5 类极端场景 + 真实 `slam_toolbox` 实扫地图（`maps/planning_reference/garden_both_latest.yaml`，`659×852`）上实现 **36 / 36（100%）** 规划成功：
+
+<p align="center">
+  <img src="images/08_six_planners_cpp_benchmark.png" width="880">
+</p>
+
+<p align="center">
+  <b>图 7  C++17 六大全局规划器统一框架横评：开阔场 / U 型死胡同 / 多窄门迷宫 / 密集障碍林 / SE(2) 倒车入库 / 真实 SLAM 建图地图（零 SDF 上帝视角）</b>
+</p>
+
+| 代表性场景 | `Dijkstra` | `A*` | `JPS`（跳点剪枝） | `Theta*`（任意角） | `RRT*` | `Hybrid A*`（SE(2) 运动学） |
+|---|---:|---:|---:|---:|---:|---:|
+| **多窄门迷宫**（节点 / 耗时） | `7956` / `0.567 ms` | `6069` / `0.742 ms` | **`15` / `0.061 ms`（-99.8% 节点）** | `5812` / `12.850 ms`（最短 `20.85 m`） | `2347` / `12.658 ms` | `8606` / `7.564 ms`（**`κ_max=1.165`**） |
+| **U 型死胡同**（节点 / 耗时） | `7769` / `0.612 ms` | `1907` / `0.234 ms` | **`11` / `0.064 ms`（快 3.7×）** | `2322` / `3.914 ms`（`κ_max=0.296`） | `2630` / `14.424 ms` | `1606` / `1.945 ms`（**`κ_max=1.165`**） |
+| **真实 SLAM 地图**（`659×852`） | `34326` / `3.486 ms` | `7998` / `1.336 ms` | **`38` / `0.599 ms`（少 210× 节点）** | `912` / `8.578 ms`（最短 `11.18 m`） | `862` / `2.922 ms` | **`27` / `4.800 ms`**（`10.92 m`） |
+| **倒车入库 S5（`yaw=180°`）** | 忽略朝向穿墙侧停 | 忽略朝向侧停 | 忽略朝向侧停 | 忽略朝向侧停 | 忽略朝向侧停 | **唯一满足终点朝向与矩形包络（`4.967 ms`）** |
+
+> 完整 36 组指标报告由 `ros2 run mower_pnc_cpp run_planning_suite_benchmarks` 一键复现：[`docs/benchmarks/PLANNING_ALGORITHMS_REPORT.md`](docs/benchmarks/PLANNING_ALGORITHMS_REPORT.md)。
+
+---
+
+### 4.6 后端连续轨迹优化：安全走廊稀疏 ADMM `QP` 平滑 + 曲率限速速度规划（`Path → Trajectory`）
+
+直接复用自研 `SparseAdmmQpSolver`，在 `ESDF` 推导的安全凸盒走廊（Safe Corridor Box）硬约束下联合优化 **二阶平滑项（Apollo `FEM_POS_DEVIATION`）+ 长度项 + 参考贴合项**，并通过 **曲率侧向加速度限速 $v \le \sqrt{a_{	ext{lat,max}}/|\kappa|}$ + 前后向加减速扫描 + 时间积分** 输出工业标准 `TrajectoryPoint {x, y, s, yaw, kappa, v, a, t}`：
+
+<p align="center">
+  <img src="images/09_qp_corridor_smooth_and_speed.png" width="880">
+</p>
+
+<p align="center">
+  <b>图 8  多窄门迷宫后端稀疏 ADMM QP 安全走廊平滑路径与速度热力图（左）、曲率抑制（右上）与前瞻速度/加速度曲线（右下）</b>
+</p>
+
+| 场景 | 路径长度 Raw → QP (m) | 峰值曲率 $\kappa_{\max}$ Raw → QP | 曲率平方积分 $\int\kappa^2 ds$ | 平滑收益 | QP 求解耗时 | 无碰撞验证 |
+|---|---|---|---|---:|---:|---:|
+| **多窄门迷宫** | `21.845 → 21.445` | `5.541 → 4.738 1/m` | `61.548 → 19.245` | **`-68.73%`** | **`0.449 ms`** | **YES** |
+| **黄金庭院（`10×8 m`）** | `6.624 → 6.557` | `2.765 → 0.159 1/m` | `4.599 → 0.031` | **`-99.32%`** | **`0.058 ms`** | **YES** |
+
+---
+
+### 4.7 动态障碍时空避障：`Frenet` 五次多项式横移采样 + CV 预测 + `ST` 图 DP 速度规划
+
+面向横穿行人 / 移动障碍物场景（`src/mower_core/src/frenet_st_planner.cpp`），构建参考线 Frenet 坐标系，并行采样五次多项式横向候选轨迹绕开静止障碍，并对动态障碍进行恒速（CV）预测投影至 **`ST`（路程—时间）图**，通过 **动态规划（DP）** 求解最优速度曲线与语义决策（`CRUISE / OVERTAKE_BYPASS / YIELD_FOLLOW / STOP_WAIT`）：
+
+<p align="center">
+  <img src="images/10_frenet_st_dynamic_avoid.png" width="880">
+</p>
+
+<p align="center">
+  <b>图 9  Frenet 五次多项式候选轨迹簇（左，红色虚线为碰撞剔除候选，绿色为最优 `d* = +0.84 m` 绕行路径）与 ST 图动态规划让行速度曲线（右）</b>
+</p>
+
+- **决策结果**：`YIELD_FOLLOW`（识别到横穿行人 `TTC = 1.50 s`，提前降速至 `0.40 m/s` 安全滞后避让后加速恢复巡航）；
+- **单周期总耗时（Lattice 采样 + CV 预测 + ST-DP）**：**`0.054 ms`**（54 微秒）。
+
+---
+
+### 4.8 重规划边界诚实剖析：`D* Lite` 增量修复 vs 全量 `A*`
+
+在 `10 m × 8 m` 小地图局部封门测试中，实测 **`A*` 全量重算 `0.153 ms`（780 节点）** 快于 **`D* Lite` 增量修复 `0.559 ms`（1036 顶点）**——原因在于小规模栅格下 `D* Lite` 的双键值优先队列维护与节点重入堆开销超过了局部省下的搜索量；而在大尺度持续动态更新场景中，增量修复可避免反复扩展未受影响的全局区域。因此在工程上采用 **“小图 / 大面积变化切回 `A*/JPS`，大图局部变化用 `D* Lite`”** 的混合切换策略。
+
+---
+
 ## 5. 软件工程质量保障与实时性故障注入压测
 
-- **单元测试与内存安全消毒**：`mower_core` 配备 **9 套 `GoogleTest` 单元测试**（覆盖 `GridMap/EDT`、`A*`、`D* Lite`、`DWA`、`BCD + 2-opt`、稀疏 `QP Solver`、`QP-MPC + DOB`、`2D EKF`、`SafetySupervisor`），全量通过 `colcon test` 以及 **`AddressSanitizer + UndefinedBehaviorSanitizer`（`-fsanitize=address,undefined`）零内存泄漏、零越界校验**。
+- **单元测试与内存安全消毒**：`mower_core` 配备 **18 套 `GoogleTest` 单元测试**（覆盖 `GridMap/EDT`、`A*`、`D* Lite`、`DWA`、`BCD + 2-opt`、稀疏 `QP Solver`、`QP-MPC + DOB`、`2D EKF`、`SafetySupervisor`），全量通过 `colcon test` 以及 **`AddressSanitizer + UndefinedBehaviorSanitizer`（`-fsanitize=address,undefined`）零内存泄漏、零越界校验**。
 - **多线程慢回调故障注入压测**：在 Gazebo 实时闭环运行期间，通过 `/mower/inject_slow_callback_ms` 向辅助回调注入 **`320 ms` 线程阻塞故障**（远超 `20 Hz` 控制周期 `50 ms` 预算）；得益于 4 线程 `MultiThreadedExecutor` 与 3 组 `MutuallyExclusive` `CallbackGroup` 隔离，20 Hz 控制主回路与 50 Hz 安全看门狗 **`deadline_missed = 0`**。
 - **持续集成（CI）**：配置 [`.github/workflows/ros2_ci.yml`](.github/workflows/ros2_ci.yml)，自动在 `ros:humble-ros-base` 容器中执行编译、单元测试与基准回归校验。
 
@@ -245,6 +318,7 @@ colcon test-result --verbose
 ```bash
 source install/setup.bash
 ros2 run mower_pnc_cpp run_enterprise_benchmarks
+ros2 run mower_pnc_cpp run_planning_suite_benchmarks
 ```
 
 ### 6.3 启动 Gazebo Fortress 黄金庭院（10 m × 8 m）全栈闭环自主割草
@@ -253,6 +327,9 @@ ros2 run mower_pnc_cpp run_enterprise_benchmarks
 source install/setup.bash
 # 带 GUI 可视化启动（若在无头服务器运行可加 headless:=true）
 ros2 launch mower_pnc_cpp golden_yard_mission.launch.py world:=golden_yard headless:=false
+
+# 零 SDF 真值模式：直接加载 slam_toolbox 实扫的 .yaml/.pgm 占据栅格地图
+ros2 launch mower_pnc_cpp golden_yard_mission.launch.py map_yaml:=$PWD/maps/planning_reference/garden_both_latest.yaml headless:=true
 
 # 可选：在另一终端查看实时遥测 JSON（含覆盖率、MPC 耗时、EKF 标准差、刀盘联锁状态）
 ros2 topic echo /mower/pnc_status
@@ -275,7 +352,7 @@ Autonomous_Mower_Project/
 │   ├── architecture.md                # 系统架构说明
 │   └── parameters.md                  # 关键参数手册
 └── src/
-    ├── mower_core/                    # 纯 C++17 零 ROS 依赖规控/状态估计/安全机核心库 + 9 套 GTest 单测
+    ├── mower_core/                    # 纯 C++17 零 ROS 依赖规控/状态估计/安全机核心库 + 18 套 GTest 单测
     ├── mower_pnc_cpp/                 # ROS 2 Humble LifecycleNode 多线程实时节点与基准评测可执行程序
     ├── mower_description/             # Husqvarna 415X URDF/Xacro 模型与传感器外参定义
     ├── mower_gazebo/                  # Gazebo Fortress 仿真世界（golden_yard.sdf 10×8m / lawn_garden.sdf 24×20m）

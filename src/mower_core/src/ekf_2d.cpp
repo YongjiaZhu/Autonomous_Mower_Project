@@ -17,6 +17,8 @@ void EkfLocalizer2D::reset(const Pose2D& init_pose, double init_bias) {
   P_(3, 3) = 1e-2;
   P_(4, 4) = 1e-3;
   rejected_outliers_ = 0;
+  consec_odom_rejects_ = 0;
+  consec_rtk_rejects_ = 0;
 }
 
 void EkfLocalizer2D::predictImu(double gyro_z_radps, double dt) {
@@ -61,10 +63,12 @@ bool EkfLocalizer2D::updateWheelSpeed(double v_odom_mps) {
   const double S = P_(3, 3) + cfg_.r_odom_vel;
   if (S <= 1e-12) return false;
   const double nis = (innov * innov) / S;
-  if (nis > cfg_.nis_gate_1d) {
+  if (nis > cfg_.nis_gate_1d && consec_odom_rejects_ < 2) {
     ++rejected_outliers_;
+    ++consec_odom_rejects_;
     return false;
   }
+  consec_odom_rejects_ = 0;
 
   const Eigen::Matrix<double, 5, 1> K = P_.col(3) / S;
   x_ += K * innov;
@@ -87,11 +91,13 @@ bool EkfLocalizer2D::updateRtkPosition(const Eigen::Vector2d& xy_meas, bool floa
   const Eigen::Matrix2d S_inv = S.inverse();
 
   const double nis = innov.transpose() * S_inv * innov;
-  // Allow re-entry if covariance already inflated significantly after a long blackout
-  if (nis > cfg_.nis_gate_2d && P_(0, 0) + P_(1, 1) < 0.25) {
+  // Allow re-entry after long blackout or sustained divergence (avoids permanent filter lockout).
+  if (nis > cfg_.nis_gate_2d && P_(0, 0) + P_(1, 1) < 0.25 && consec_rtk_rejects_ < 3) {
     ++rejected_outliers_;
+    ++consec_rtk_rejects_;
     return false;
   }
+  consec_rtk_rejects_ = 0;
 
   const Eigen::Matrix<double, 5, 2> K = P_.block<5, 2>(0, 0) * S_inv;
   x_ += K * innov;

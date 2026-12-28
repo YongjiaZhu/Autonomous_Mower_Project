@@ -210,6 +210,7 @@ std::vector<Eigen::Vector2d> buildPerimeterContour(const GridMap& map,
   used[cur] = 1;
   const double max_step = map.resolution() * 3.2;
 
+  size_t last_safe = cur;
   for (size_t step = 0; step < boundary_pts.size(); ++step) {
     size_t nxt = boundary_pts.size();
     double nd = 1e18;
@@ -223,9 +224,29 @@ std::vector<Eigen::Vector2d> buildPerimeterContour(const GridMap& map,
     }
     if (nxt == boundary_pts.size()) break;
     used[nxt] = 1;
-    if ((boundary_pts[nxt] - ring.back()).norm() >= 0.20) {
-      ring.push_back(boundary_pts[nxt]);
+    const auto& pt = boundary_pts[nxt];
+    if (!map.isSegmentFree(ring.back(), pt)) {
+      if (last_safe != cur && map.isSegmentFree(ring.back(), boundary_pts[last_safe])) {
+        ring.push_back(boundary_pts[last_safe]);
+      }
+      if (map.isSegmentFree(ring.back(), pt)) {
+        ring.push_back(pt);
+      } else {
+        AStarConfig lcfg;
+        lcfg.resample_step_m = 0.0;
+        lcfg.shortcut_smoothing = false;
+        AStarPlanner link_planner(lcfg);
+        const auto link = link_planner.plan(map, ring.back(), pt);
+        if (link.success && link.path.size() >= 2) {
+          for (size_t li = 1; li < link.path.size(); ++li) {
+            ring.push_back(link.path[li]);
+          }
+        }
+      }
+    } else if ((pt - ring.back()).norm() >= 0.20) {
+      ring.push_back(pt);
     }
+    last_safe = nxt;
     cur = nxt;
   }
   if (ring.size() > 8 && (ring.front() - ring.back()).norm() <= 0.60 &&
@@ -233,6 +254,95 @@ std::vector<Eigen::Vector2d> buildPerimeterContour(const GridMap& map,
     ring.push_back(ring.front());
   }
   return ring.size() >= 8 ? ring : std::vector<Eigen::Vector2d>{};
+}
+
+// Nudge turn endpoints slightly inward along clearance gradient to absorb slip/overshoot.
+Eigen::Vector2d insetTurn(const GridMap& map, const Eigen::Vector2d& p, double buffer) {
+  if (buffer <= 0.0) return p;
+  const float base_clr = map.clearanceWorld(p);
+  const float target_clr = static_cast<float>(0.45 + buffer);
+  if (base_clr >= target_clr) return p;
+
+  const auto rc = map.worldToCell(p);
+  Eigen::Vector2d best = p;
+  float best_clr = base_clr;
+  const int r_cells = std::max(1, static_cast<int>(std::ceil(buffer / map.resolution())));
+  double best_dist = 1e18;
+  for (int dr = -r_cells; dr <= r_cells; ++dr) {
+    for (int dc = -r_cells; dc <= r_cells; ++dc) {
+      const int nr = rc.row + dr;
+      const int nc = rc.col + dc;
+      if (!map.inBounds(nr, nc) || map.isInflatedBlocked(nr, nc)) continue;
+      const Eigen::Vector2d cand = map.cellToWorld(nr, nc);
+      const double d = (cand - p).norm();
+      if (d > buffer + 1e-6) continue;
+      const float c = map.clearanceAt(nr, nc);
+      if (c >= target_clr) {
+        if (d < best_dist - 1e-9) {
+          best_dist = d;
+          best_clr = c;
+          best = cand;
+        }
+      } else if (best_dist > 1e17 && (c > best_clr + 1e-5f || (std::abs(c - best_clr) <= 1e-5f && d < best_dist))) {
+        best_clr = c;
+        best = cand;
+      }
+    }
+  }
+  return best;
+}
+
+// Downsampling may cut a corner. Restore missing grid vertices locally and buffer turns.
+bool refineTurns(const GridMap& map, double buffer, CoveragePlan& plan) {
+  AStarConfig cfg;
+  cfg.resample_step_m = 0.0;
+  cfg.shortcut_smoothing = false;
+  AStarPlanner repair(cfg);
+  plan.mow_length_m = 0.0;
+  plan.transit_length_m = 0.0;
+  for (auto& leg : plan.legs) {
+    if (leg.waypoints.size() < 2) return false;
+    const Eigen::Vector2d first = leg.waypoints.front();
+    const Eigen::Vector2d last = leg.waypoints.back();
+    std::vector<Eigen::Vector2d> checked;
+    checked.reserve(leg.waypoints.size());
+    for (size_t wi = 0; wi < leg.waypoints.size(); ++wi) {
+      auto p = leg.waypoints[wi];
+      const bool is_endpoint = (wi == 0 || wi + 1 == leg.waypoints.size());
+      if (leg.kind != CoverageLeg::kContour &&
+          std::min((p - first).norm(), (p - last).norm()) <= 0.25) {
+        p = insetTurn(map, p, buffer);
+      }
+      if (!map.isInflatedFreeWorld(p)) {
+        if (!is_endpoint) continue;
+        p = insetTurn(map, p, std::max(buffer, map.resolution() * 2.0));
+        if (!map.isInflatedFreeWorld(p)) return false;
+      }
+      if (!checked.empty() && !map.isSegmentFree(checked.back(), p)) {
+        const auto link = repair.plan(map, checked.back(), p);
+        if (!link.success || link.path.size() < 2) return false;
+        for (size_t i = 1; i < link.path.size(); ++i) {
+          checked.push_back(link.path[i]);
+        }
+      } else if (checked.empty() || (p - checked.back()).norm() > 1e-6) {
+        checked.push_back(p);
+      }
+    }
+    if (checked.size() < 2) return false;
+    // Double-check every output segment stays inside inflated free space
+    for (size_t i = 1; i < checked.size(); ++i) {
+      if (!map.isSegmentFree(checked[i - 1], checked[i])) return false;
+    }
+    leg.waypoints = std::move(checked);
+    leg.length_m = AStarPlanner::polylineLength(leg.waypoints);
+    if (leg.blade_on) {
+      plan.mow_length_m += leg.length_m;
+    } else {
+      plan.transit_length_m += leg.length_m;
+    }
+  }
+  plan.total_length_m = plan.mow_length_m + plan.transit_length_m;
+  return true;
 }
 
 }  // namespace
@@ -362,6 +472,9 @@ CoveragePlan BcdCoveragePlanner::plan(const GridMap& map,
           out.legs.push_back(CoverageLeg{CoverageLeg::kTransit, 0, tr.path, tr.length_m, false});
           out.transit_length_m += tr.length_m;
           ++out.num_transits;
+        } else {
+          out.success = false;
+          return out;
         }
       }
       const double clen = AStarPlanner::polylineLength(contour);
@@ -475,6 +588,9 @@ CoveragePlan BcdCoveragePlanner::plan(const GridMap& map,
                 CoverageLeg{CoverageLeg::kTransit, sw.cell_id, tr.path, tr.length_m, false});
             out.transit_length_m += tr.length_m;
             ++out.num_transits;
+          } else {
+            out.success = false;
+            return out;
           }
         }
       }
@@ -487,6 +603,13 @@ CoveragePlan BcdCoveragePlanner::plan(const GridMap& map,
       ++out.num_mow_swaths;
       cursor = exit;
     }
+  }
+
+  if (!refineTurns(map, cfg_.turn_buffer_m, out)) {
+    out.success = false;
+    out.compute_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return out;
   }
 
   CoverageTracker tracker(map, start_xy, cfg_.blade_width_m);

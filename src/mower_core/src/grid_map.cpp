@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -423,6 +424,188 @@ GridMap GridMap::fromSdfFile(const std::string& sdf_path,
           if (std::hypot(dx, dy) <= sh.radius + half_cell * 0.7) {
             grid.raw_blocked_[i] = 1;
           }
+        }
+      }
+    }
+  }
+
+  grid.rebuildDistanceAndInflation(inflation_radius);
+  return grid;
+}
+
+
+void GridMap::setLawnCell(int row, int col, bool is_lawn) {
+  if (!inBounds(row, col)) return;
+  lawn_mask_[idx(row, col)] = is_lawn ? 1 : 0;
+}
+
+GridMap GridMap::fromOccupancyMatrix(int width,
+                                     int height,
+                                     double resolution,
+                                     Eigen::Vector2d origin,
+                                     const std::vector<uint8_t>& blocked,
+                                     double inflation_radius) {
+  if (width <= 0 || height <= 0 || resolution <= 0.0 ||
+      blocked.size() != static_cast<size_t>(width) * static_cast<size_t>(height)) {
+    throw std::runtime_error("Invalid arguments to GridMap::fromOccupancyMatrix");
+  }
+  GridMap grid(width, height, resolution, origin);
+  for (size_t i = 0; i < blocked.size(); ++i) {
+    grid.raw_blocked_[i] = blocked[i] ? 1 : 0;
+    grid.lawn_mask_[i] = blocked[i] ? 0 : 1;
+  }
+  grid.rebuildDistanceAndInflation(inflation_radius);
+  return grid;
+}
+
+namespace {
+
+std::string trimCopy(const std::string& s) {
+  size_t a = 0;
+  while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+  size_t b = s.size();
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+  return s.substr(a, b - a);
+}
+
+std::string nextPgmToken(std::istream& is) {
+  std::string tok;
+  while (is >> tok) {
+    if (!tok.empty() && tok[0] == '#') {
+      std::string skip;
+      std::getline(is, skip);
+      continue;
+    }
+    return tok;
+  }
+  return "";
+}
+
+}  // namespace
+
+GridMap GridMap::fromRosMapYaml(const std::string& yaml_path,
+                                double inflation_radius,
+                                bool unknown_as_obstacle) {
+  std::ifstream yifs(yaml_path);
+  if (!yifs) {
+    throw std::runtime_error("Failed to open ROS map YAML: " + yaml_path);
+  }
+
+  std::string image_rel;
+  double resolution = 0.05;
+  double ox = 0.0, oy = 0.0;
+  int negate = 0;
+  double occ_thresh = 0.65;
+  double free_thresh = 0.196;
+
+  std::string line;
+  while (std::getline(yifs, line)) {
+    const auto hash = line.find('#');
+    if (hash != std::string::npos) line = line.substr(0, hash);
+    const auto colon = line.find(':');
+    if (colon == std::string::npos) continue;
+    const std::string key = trimCopy(line.substr(0, colon));
+    std::string val = trimCopy(line.substr(colon + 1));
+    if (val.size() >= 2 &&
+        ((val.front() == '"' && val.back() == '"') ||
+         (val.front() == '\'' && val.back() == '\''))) {
+      val = val.substr(1, val.size() - 2);
+    }
+    if (key == "image") {
+      image_rel = val;
+    } else if (key == "resolution") {
+      resolution = std::stod(val);
+    } else if (key == "negate") {
+      negate = std::stoi(val);
+    } else if (key == "occupied_thresh") {
+      occ_thresh = std::stod(val);
+    } else if (key == "free_thresh") {
+      free_thresh = std::stod(val);
+    } else if (key == "origin") {
+      for (char& ch : val) {
+        if (ch == '[' || ch == ']' || ch == ',') ch = ' ';
+      }
+      std::istringstream iss(val);
+      iss >> ox >> oy;
+    }
+  }
+
+  if (image_rel.empty()) {
+    throw std::runtime_error("ROS map YAML missing 'image' field: " + yaml_path);
+  }
+
+  std::filesystem::path img_path(image_rel);
+  if (img_path.is_relative()) {
+    img_path = std::filesystem::path(yaml_path).parent_path() / img_path;
+  }
+
+  std::ifstream pifs(img_path, std::ios::binary);
+  if (!pifs) {
+    throw std::runtime_error("Failed to open PGM map image: " + img_path.string());
+  }
+
+  const std::string magic = nextPgmToken(pifs);
+  if (magic != "P5" && magic != "P2") {
+    throw std::runtime_error("Unsupported PGM magic '" + magic + "' in " + img_path.string());
+  }
+  const int w = std::stoi(nextPgmToken(pifs));
+  const int h = std::stoi(nextPgmToken(pifs));
+  const int maxval = std::stoi(nextPgmToken(pifs));
+  if (w <= 0 || h <= 0 || maxval <= 0 || maxval > 65535) {
+    throw std::runtime_error("Invalid PGM header in " + img_path.string());
+  }
+
+  GridMap grid(w, h, resolution, Eigen::Vector2d(ox, oy));
+
+  if (magic == "P5") {
+    // Consume single whitespace separator after maxval
+    pifs.get();
+    const size_t n_pix = static_cast<size_t>(w) * static_cast<size_t>(h);
+    std::vector<uint8_t> buf(maxval > 255 ? n_pix * 2 : n_pix);
+    pifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+    if (!pifs) {
+      throw std::runtime_error("Truncated P5 PGM payload in " + img_path.string());
+    }
+    for (int py = 0; py < h; ++py) {
+      const int row = h - 1 - py;  // PGM row 0 is top (max Y); GridMap row 0 is bottom (min Y)
+      for (int px = 0; px < w; ++px) {
+        const size_t src_i = static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(px);
+        const int pix = (maxval > 255)
+                            ? ((static_cast<int>(buf[2 * src_i]) << 8) | static_cast<int>(buf[2 * src_i + 1]))
+                            : static_cast<int>(buf[src_i]);
+        const double norm = static_cast<double>(pix) / static_cast<double>(maxval);
+        const double occ = negate ? norm : (1.0 - norm);
+        const size_t dst_i = static_cast<size_t>(grid.idx(row, px));
+        if (occ > occ_thresh) {
+          grid.raw_blocked_[dst_i] = 1;
+          grid.lawn_mask_[dst_i] = 0;
+        } else if (occ < free_thresh) {
+          grid.raw_blocked_[dst_i] = 0;
+          grid.lawn_mask_[dst_i] = 1;
+        } else {
+          // Unknown cell
+          grid.raw_blocked_[dst_i] = unknown_as_obstacle ? 1 : 0;
+          grid.lawn_mask_[dst_i] = 0;
+        }
+      }
+    }
+  } else {
+    for (int py = 0; py < h; ++py) {
+      const int row = h - 1 - py;
+      for (int px = 0; px < w; ++px) {
+        const int pix = std::stoi(nextPgmToken(pifs));
+        const double norm = static_cast<double>(pix) / static_cast<double>(maxval);
+        const double occ = negate ? norm : (1.0 - norm);
+        const size_t dst_i = static_cast<size_t>(grid.idx(row, px));
+        if (occ > occ_thresh) {
+          grid.raw_blocked_[dst_i] = 1;
+          grid.lawn_mask_[dst_i] = 0;
+        } else if (occ < free_thresh) {
+          grid.raw_blocked_[dst_i] = 0;
+          grid.lawn_mask_[dst_i] = 1;
+        } else {
+          grid.raw_blocked_[dst_i] = unknown_as_obstacle ? 1 : 0;
+          grid.lawn_mask_[dst_i] = 0;
         }
       }
     }

@@ -1,4 +1,6 @@
-"""Launch Gazebo Fortress golden_yard + Enterprise C++17 Lifecycle PNC node."""
+"""Launch Gazebo Fortress golden_yard + Enterprise C++17 Lifecycle PNC node.
+Supports loading a real slam_toolbox .yaml/.pgm map via map_yaml:=<path> (no SDF ground-truth required).
+"""
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -10,6 +12,7 @@ from launch_ros.actions import Node
 
 def _setup(context, *args, **kwargs):
     world_name = LaunchConfiguration('world').perform(context)
+    map_yaml = LaunchConfiguration('map_yaml').perform(context)
     bringup_dir = get_package_share_directory('mower_bringup')
     gazebo_dir = get_package_share_directory('mower_gazebo')
     pnc_dir = get_package_share_directory('mower_pnc_cpp')
@@ -36,6 +39,7 @@ def _setup(context, *args, **kwargs):
             params_file,
             {
                 'use_sim_time': True,
+                'map_yaml_path': map_yaml,
                 'world_sdf_path': sdf_path,
                 'odom_origin_x': -2.8 if world_name == 'golden_yard' else 0.0,
                 'odom_origin_y': -2.2 if world_name == 'golden_yard' else 0.0,
@@ -54,6 +58,7 @@ def _setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('world', default_value='golden_yard'),
+        DeclareLaunchArgument('map_yaml', default_value=''),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('headless', default_value='false'),
         DeclareLaunchArgument('result_json_path', default_value=''),

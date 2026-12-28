@@ -10,7 +10,7 @@ namespace mower_core {
 struct EkfConfig {
   double q_pos{1e-4};
   double q_yaw{4e-4};
-  double q_vel{2e-2};
+  double q_vel{5e-1};
   double q_bias{1e-6};
   double r_odom_vel{8e-3};
   double r_rtk_pos{4e-4};       // 2 cm std in RTK Fixed mode
@@ -50,6 +50,8 @@ class EkfLocalizer2D {
   Eigen::Matrix<double, 5, 1> x_;
   Eigen::Matrix<double, 5, 5> P_;
   int rejected_outliers_{0};
+  int consec_odom_rejects_{0};
+  int consec_rtk_rejects_{0};
 };
 
 }  // namespace mower_core

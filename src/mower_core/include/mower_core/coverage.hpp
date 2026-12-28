@@ -40,6 +40,7 @@ struct CoverageConfig {
   double stripe_spacing_m{0.21};   // ~13% overlap ensures zero missed strips on curves
   bool include_perimeter_contour{true};
   bool enable_two_opt_tsp{true};
+  double turn_buffer_m{0.12};      // Extra clearance nudged at non-contour leg endpoints
   std::string sweep_axis{"auto"};  // "auto", "horizontal", or "vertical"
 };
 

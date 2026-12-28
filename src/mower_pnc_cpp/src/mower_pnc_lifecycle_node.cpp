@@ -65,6 +65,8 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
   explicit MowerPncLifecycleNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
       : rclcpp_lifecycle::LifecycleNode("mower_pnc_node", options) {
     declare_parameter<std::string>("world_sdf_path", "");
+    declare_parameter<std::string>("map_yaml_path", "");
+    declare_parameter<bool>("unknown_as_obstacle", true);
     declare_parameter<double>("map_resolution_m", 0.05);
     declare_parameter<double>("inflation_radius_m", 0.45);
     declare_parameter<double>("max_speed_mps", 0.85);
@@ -92,18 +94,26 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
   }
 
   CallbackReturn on_configure(const rclcpp_lifecycle::State&) override {
+    const std::string map_yaml = get_parameter("map_yaml_path").as_string();
     const std::string sdf_path = get_parameter("world_sdf_path").as_string();
     const double res = get_parameter("map_resolution_m").as_double();
     const double infl = get_parameter("inflation_radius_m").as_double();
-    if (sdf_path.empty()) {
-      RCLCPP_ERROR(get_logger(), "world_sdf_path parameter is empty!");
+    const bool unk_occ = get_parameter("unknown_as_obstacle").as_bool();
+    if (map_yaml.empty() && sdf_path.empty()) {
+      RCLCPP_ERROR(get_logger(), "Both map_yaml_path and world_sdf_path are empty!");
       return CallbackReturn::FAILURE;
     }
 
     try {
-      map_ = GridMap::fromSdfFile(sdf_path, res, infl);
+      if (!map_yaml.empty()) {
+        map_ = GridMap::fromRosMapYaml(map_yaml, infl, unk_occ);
+        RCLCPP_INFO(get_logger(), "Loaded SLAM occupancy map from YAML: %s", map_yaml.c_str());
+      } else {
+        map_ = GridMap::fromSdfFile(sdf_path, res, infl);
+        RCLCPP_INFO(get_logger(), "Loaded prior C-space from SDF: %s", sdf_path.c_str());
+      }
     } catch (const std::exception& e) {
-      RCLCPP_ERROR(get_logger(), "Failed to load SDF C-space: %s", e.what());
+      RCLCPP_ERROR(get_logger(), "Failed to load C-space map: %s", e.what());
       return CallbackReturn::FAILURE;
     }
 
@@ -123,6 +133,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     sensor_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
     control_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     aux_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    watchdog_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
     rclcpp::SubscriptionOptions sensor_opts;
     sensor_opts.callback_group = sensor_cb_group_;
@@ -184,7 +195,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     // Independent 50 Hz hardware-interlock watchdog on separate callback group
     watchdog_timer_ = create_wall_timer(
         std::chrono::milliseconds(20),
-        std::bind(&MowerPncLifecycleNode::onWatchdogTick, this), aux_cb_group_);
+        std::bind(&MowerPncLifecycleNode::onWatchdogTick, this), watchdog_cb_group_);
 
     RCLCPP_INFO(get_logger(), "Activated MowerPncLifecycleNode at %.1f Hz!", hz);
     return CallbackReturn::SUCCESS;
@@ -242,8 +253,8 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     ++injected_stalls_;
     RCLCPP_INFO(get_logger(),
-                "[FAULT INJECTION] Aux stall finished. Control deadline_missed=%d",
-                deadline_missed_.load());
+                "[FAULT INJECTION] Aux stall finished. Control deadline_missed=%d watchdog_trips=%d",
+                deadline_missed_.load(), watchdog_trips_.load());
   }
 
   void onImu(const sensor_msgs::msg::Imu::SharedPtr msg) {
@@ -621,6 +632,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
         << "\"mpc_p99_ms\":" << m_p99 << ","
         << "\"mpc_wcet_ms\":" << m_wcet << ","
         << "\"deadline_missed\":" << deadline_missed_.load() << ","
+        << "\"watchdog_trips\":" << watchdog_trips_.load() << ","
         << "\"injected_stalls\":" << injected_stalls_.load() << "}";
 
     std_msgs::msg::String msg;
@@ -649,6 +661,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
         << "  \"mpc_p99_ms\": " << m_p99 << ",\n"
         << "  \"mpc_wcet_ms\": " << m_wcet << ",\n"
         << "  \"deadline_missed\": " << deadline_missed_.load() << ",\n"
+        << "  \"watchdog_trips\": " << watchdog_trips_.load() << ",\n"
         << "  \"injected_stalls\": " << injected_stalls_.load() << "\n"
         << "}\n";
   }
@@ -699,6 +712,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
   rclcpp::CallbackGroup::SharedPtr sensor_cb_group_;
   rclcpp::CallbackGroup::SharedPtr control_cb_group_;
   rclcpp::CallbackGroup::SharedPtr aux_cb_group_;
+  rclcpp::CallbackGroup::SharedPtr watchdog_cb_group_;
 
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu_;

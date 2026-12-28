@@ -22,6 +22,9 @@ add_library(${PROJECT_NAME} SHARED
   src/coverage.cpp
   src/ekf_2d.cpp
   src/safety_fsm.cpp
+  src/trajectory_optimizer.cpp
+  src/global_planners.cpp
+  src/frenet_st_planner.cpp
 )
 
 target_include_directories(${PROJECT_NAME}

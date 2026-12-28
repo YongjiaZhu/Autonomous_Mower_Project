@@ -39,9 +39,16 @@ target_compile_definitions(run_enterprise_benchmarks PRIVATE
   MOWER_WS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../.."
 )
 
+add_executable(run_planning_suite_benchmarks src/run_planning_suite_benchmarks.cpp)
+ament_target_dependencies(run_planning_suite_benchmarks mower_core)
+target_compile_definitions(run_planning_suite_benchmarks PRIVATE
+  MOWER_WS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../.."
+)
+
 install(TARGETS
   mower_pnc_lifecycle_node
   run_enterprise_benchmarks
+  run_planning_suite_benchmarks
   DESTINATION lib/${PROJECT_NAME}
 )
 
