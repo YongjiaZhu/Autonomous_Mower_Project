@@ -1,0 +1,12 @@
+<library path="mower_nav2_plugins">
+  <class name="mower_nav2_plugins/JpsQpGlobalPlanner"
+         type="mower_nav2_plugins::JpsQpGlobalPlanner"
+         base_class_type="nav2_core::GlobalPlanner">
+    <description>C++17 corner-cut-free JPS global planner with Sparse ADMM QP safe-corridor smoothing.</description>
+  </class>
+  <class name="mower_nav2_plugins/OsqpMpcDobController"
+         type="mower_nav2_plugins::OsqpMpcDobController"
+         base_class_type="nav2_core::Controller">
+    <description>C++17 Sparse ADMM QP-MPC trajectory tracker with DOB sideslip crab-angle compensation.</description>
+  </class>
+</library>

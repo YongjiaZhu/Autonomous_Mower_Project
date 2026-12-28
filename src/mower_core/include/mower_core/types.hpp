@@ -86,4 +86,19 @@ struct ControlCommand {
   bool solver_ok{true};
 };
 
+
+/**
+ * Exact planar lever-arm velocity compensation: v_base = v_meas - omega x r.
+ * For a sensor/wheel frame offset r = (rx, ry) in base_link and yaw rate omega_z:
+ *   v_base_x = v_meas_x + omega_z * ry
+ *   v_base_y = v_meas_y - omega_z * rx
+ */
+inline Eigen::Vector2d compensateLeverArmVelocity(const Eigen::Vector2d& v_meas_body,
+                                                  double omega_z_radps,
+                                                  const Eigen::Vector2d& lever_arm_xy) noexcept {
+  return Eigen::Vector2d(
+      v_meas_body.x() + omega_z_radps * lever_arm_xy.y(),
+      v_meas_body.y() - omega_z_radps * lever_arm_xy.x());
+}
+
 }  // namespace mower_core

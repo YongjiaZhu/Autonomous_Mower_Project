@@ -614,3 +614,31 @@ TEST(GlobalPlannersTest, FullGoldenYardQpPipelineZeroCollisions) {
   EXPECT_TRUE(opt.collision_free);
   EXPECT_GT(opt.min_clearance_m, 0.35);
 }
+
+
+TEST(LeverArmCompensationTest, RemovesOmegaCrossRVelocityBias) {
+  // Sensor mounted at (0.10, 0.15) m rotating at omega_z = 1.2 rad/s
+  // True base velocity = (0.50, 0.0) m/s -> sensor measures (0.50 - 1.2*0.15, 0.0 + 1.2*0.10)
+  const Eigen::Vector2d r(0.10, 0.15);
+  const double wz = 1.2;
+  const Eigen::Vector2d v_meas(0.50 - wz * r.y(), wz * r.x());
+  const Eigen::Vector2d v_base = compensateLeverArmVelocity(v_meas, wz, r);
+  EXPECT_NEAR(v_base.x(), 0.50, 1e-9);
+  EXPECT_NEAR(v_base.y(), 0.00, 1e-9);
+}
+
+TEST(LocalizationHandoverTest, LaserLocalizationTakesOverUnderTreeRtkOutage) {
+  EkfLocalizer2D ekf;
+  ekf.reset(Pose2D{0.0, 0.0, 0.0}, 0.0);
+  // Propagate 15s with no RTK (simulating tree canopy occlusion) -> std inflates
+  for (int k = 0; k < 750; ++k) {
+    ekf.predictImu(0.015, 0.02);
+    ekf.updateWheelSpeed(0.25);
+  }
+  const double std_before = ekf.positionStdM();
+  EXPECT_GT(std_before, 0.25);
+  // Laser localization (/pose or /amcl_pose) provides degraded-mode handover fix
+  const bool accepted = ekf.updateRtkPosition(Eigen::Vector2d(3.75, 0.0), /*float_degraded=*/true);
+  EXPECT_TRUE(accepted);
+  EXPECT_LT(ekf.positionStdM(), std_before);
+}

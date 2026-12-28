@@ -63,17 +63,45 @@
       <geometry><cylinder radius="0.027" length="0.010"/></geometry>
       <material name="red"/>
     </visual>
-    <visual name="virtual_cutting_disk">
-      <origin xyz="-0.005 0 0.059"/>
-      <geometry><cylinder radius="0.110" length="0.010"/></geometry>
-      <material name="orange"/>
-    </visual>
+    <!-- Blade disk moved to controllable continuous blade_disk_link below -->
     <!-- A simple collision hull, intentionally NOT the full decorative mesh. -->
     <collision name="chassis_collision">
       <origin xyz="0 0 0.137"/>
       <geometry><box size="0.54 0.345 0.142"/></geometry>
     </collision>
   </link>
+
+
+  <!-- Controllable Spinning Cutting Disk (stops in <1 cycle on safety interlock) -->
+  <link name="blade_disk_link">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.22"/>
+      <inertia ixx="0.00068" ixy="0" ixz="0" iyy="0.00068" iyz="0" izz="0.00133"/>
+    </inertial>
+    <visual name="blade_disk_body">
+      <origin xyz="0 0 0"/>
+      <geometry><cylinder radius="0.110" length="0.012"/></geometry>
+      <material name="orange"/>
+    </visual>
+    <visual name="blade_stripe_a">
+      <origin xyz="0 0 0.007"/>
+      <geometry><box size="0.205 0.022 0.004"/></geometry>
+      <material name="black"/>
+    </visual>
+    <visual name="blade_stripe_b">
+      <origin xyz="0 0 0.007"/>
+      <geometry><box size="0.022 0.205 0.004"/></geometry>
+      <material name="red"/>
+    </visual>
+  </link>
+  <joint name="blade_disk_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="blade_disk_link"/>
+    <origin xyz="-0.005 0 0.062" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="0.02" friction="0.0"/>
+  </joint>
 
   <xacro:macro name="rear_wheel" params="side sign">
     <link name="${side}_drive_wheel_link">
@@ -218,6 +246,13 @@
       <joint_name>right_caster_swivel_joint</joint_name>
       <joint_name>left_caster_roll_joint</joint_name>
       <joint_name>right_caster_roll_joint</joint_name>
+      <joint_name>blade_disk_joint</joint_name>
+    </plugin>
+    <plugin filename="ignition-gazebo-joint-controller-system"
+            name="ignition::gazebo::systems::JointController">
+      <joint_name>blade_disk_joint</joint_name>
+      <topic>/mower/blade_cmd_vel</topic>
+      <initial_velocity>0.0</initial_velocity>
     </plugin>
   </gazebo>
   <gazebo reference="laser_link">

@@ -321,6 +321,11 @@ GridMap GridMap::fromSdfFile(const std::string& sdf_path,
   for (const auto& mb : findNamedBlocks(xml, "model")) {
     const std::string& model_name = mb.name;
     const std::string& body = mb.body;
+    if (model_name.find("moving_") != std::string::npos ||
+        model_name.find("wet_grass") != std::string::npos ||
+        model_name.find("gentle_slope") != std::string::npos) {
+      continue;
+    }
 
     // Model-level pose sits before first <link
     const auto link_pos = body.find("<link");

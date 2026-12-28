@@ -9,7 +9,14 @@
 #include <nav_msgs/msg/path.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <behaviortree_cpp_v3/bt_factory.h>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <message_filters/subscriber.h>
+#include <message_filters/sync_policies/approximate_time.h>
+#include <message_filters/synchronizer.h>
 #include <std_msgs/msg/bool.hpp>
+#include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int32.hpp>
 #include <std_msgs/msg/string.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -74,6 +81,10 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     declare_parameter<double>("control_rate_hz", 20.0);
     declare_parameter<bool>("enable_dob_compensation", true);
     declare_parameter<bool>("enable_tree_rtk_occlusion", true);
+    declare_parameter<bool>("enable_laser_handover", true);
+    declare_parameter<double>("imu_lever_arm_x_m", 0.05);
+    declare_parameter<double>("imu_lever_arm_y_m", 0.0);
+    declare_parameter<double>("blade_spin_radps", 35.0);
     declare_parameter<double>("tree_center_x", -2.40);
     declare_parameter<double>("tree_center_y", 2.15);
     declare_parameter<double>("tree_occlusion_radius_m", 1.15);
@@ -158,6 +169,54 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
 
     pub_cmd_vel_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", rclcpp::QoS(10));
     pub_blade_ = create_publisher<std_msgs::msg::Bool>("/mower/blade_enable", rclcpp::QoS(10));
+    pub_blade_vel_ = create_publisher<std_msgs::msg::Float64>("/mower/blade_cmd_vel", rclcpp::QoS(10));
+
+    // Laser localization handover subscribers (slam_toolbox /pose and nav2_amcl /amcl_pose)
+    sub_slam_pose_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        "/pose", rclcpp::QoS(10),
+        std::bind(&MowerPncLifecycleNode::onLaserPose, this, std::placeholders::_1), sensor_opts);
+    sub_amcl_pose_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        "/amcl_pose", rclcpp::QoS(10),
+        std::bind(&MowerPncLifecycleNode::onLaserPose, this, std::placeholders::_1), sensor_opts);
+
+    // message_filters ApproximateTime sync for /odom + /imu (omega x r lever-arm velocity compensation)
+    mf_odom_.subscribe(this, "/odom", rmw_qos_profile_sensor_data);
+    mf_imu_.subscribe(this, "/imu", rmw_qos_profile_sensor_data);
+    sync_odom_imu_ = std::make_shared<OdomImuSync>(OdomImuPolicy(20), mf_odom_, mf_imu_);
+    sync_odom_imu_->registerCallback(
+        std::bind(&MowerPncLifecycleNode::onSyncedOdomImu, this, std::placeholders::_1, std::placeholders::_2));
+
+    // BehaviorTree.CPP v3 Mission Executive
+    bt_factory_.registerSimpleCondition("IsEmergencyStop", [this](BT::TreeNode&) {
+      return bt_mode_ == MissionMode::kEmergencyStop ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    });
+    bt_factory_.registerSimpleAction("StopAndCutBlade", [this](BT::TreeNode&) {
+      bt_branch_ = "EMERGENCY_STOP_CUT_BLADE"; return BT::NodeStatus::SUCCESS;
+    });
+    bt_factory_.registerSimpleCondition("IsLowBattery", [this](BT::TreeNode&) {
+      return bt_mode_ == MissionMode::kLowBatteryReturn ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    });
+    bt_factory_.registerSimpleAction("ReturnToDock", [this](BT::TreeNode&) {
+      bt_branch_ = "LOW_BATTERY_RETURN_DOCK"; return BT::NodeStatus::SUCCESS;
+    });
+    bt_factory_.registerSimpleCondition("IsObstacleClose", [this](BT::TreeNode&) {
+      return (bt_mode_ == MissionMode::kLocalAvoid || bt_mode_ == MissionMode::kRecoveryBackup)
+                 ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+    });
+    bt_factory_.registerSimpleAction("AvoidObstacleBladeOff", [this](BT::TreeNode&) {
+      bt_branch_ = "LOCAL_AVOID_BLADE_OFF"; return BT::NodeStatus::SUCCESS;
+    });
+    bt_factory_.registerSimpleAction("ExecuteCoverageMow", [this](BT::TreeNode&) {
+      bt_branch_ = "COVERAGE_MOW_QP_MPC"; return BT::NodeStatus::SUCCESS;
+    });
+    try {
+      const std::string bt_xml = ament_index_cpp::get_package_share_directory("mower_pnc_cpp") + "/config/mower_mission_bt.xml";
+      bt_tree_ = bt_factory_.createTreeFromFile(bt_xml);
+      bt_ready_ = true;
+      RCLCPP_INFO(get_logger(), "Loaded BehaviorTree.CPP v3 mission tree: %s", bt_xml.c_str());
+    } catch (const std::exception& e) {
+      RCLCPP_WARN(get_logger(), "BT.CPP XML load skipped: %s", e.what());
+    }
     pub_telemetry_ =
         create_publisher<std_msgs::msg::String>("/mower/telemetry_json", rclcpp::QoS(10));
     pub_plan_path_ = create_publisher<nav_msgs::msg::Path>(
@@ -176,6 +235,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
   CallbackReturn on_activate(const rclcpp_lifecycle::State&) override {
     pub_cmd_vel_->on_activate();
     pub_blade_->on_activate();
+    pub_blade_vel_->on_activate();
     pub_telemetry_->on_activate();
     pub_plan_path_->on_activate();
     pub_actual_path_->on_activate();
@@ -209,6 +269,7 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     writeFinalReportIfConfigured();
     pub_cmd_vel_->on_deactivate();
     pub_blade_->on_deactivate();
+    pub_blade_vel_->on_deactivate();
     pub_telemetry_->on_deactivate();
     pub_plan_path_->on_deactivate();
     pub_actual_path_->on_deactivate();
@@ -243,6 +304,37 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
       std_msgs::msg::Bool b;
       b.data = false;
       pub_blade_->publish(b);
+      std_msgs::msg::Float64 bv;
+      bv.data = b.data ? get_parameter("blade_spin_radps").as_double() : 0.0;
+      if (pub_blade_vel_ && pub_blade_vel_->is_activated()) pub_blade_vel_->publish(bv);
+    }
+  }
+
+
+  void onSyncedOdomImu(const nav_msgs::msg::Odometry::ConstSharedPtr& odom,
+                       const sensor_msgs::msg::Imu::ConstSharedPtr& imu) {
+    const Eigen::Vector2d v_meas(odom->twist.twist.linear.x, odom->twist.twist.linear.y);
+    const Eigen::Vector2d lever(get_parameter("imu_lever_arm_x_m").as_double(),
+                                get_parameter("imu_lever_arm_y_m").as_double());
+    const Eigen::Vector2d v_comp = compensateLeverArmVelocity(v_meas, imu->angular_velocity.z, lever);
+    last_lever_comp_vx_.store(v_comp.x());
+    ++sync_pairs_;
+  }
+
+  void onLaserPose(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg) {
+    if (!get_parameter("enable_laser_handover").as_bool()) return;
+    std::lock_guard<std::mutex> lk(state_mtx_);
+    if (!ekf_initialized_) return;
+    const double tx = get_parameter("tree_center_x").as_double();
+    const double ty = get_parameter("tree_center_y").as_double();
+    const double tr = get_parameter("tree_occlusion_radius_m").as_double();
+    const bool under_tree = std::hypot(raw_odom_pose_.x - tx, raw_odom_pose_.y - ty) < tr;
+    // Hand over localization to slam_toolbox / AMCL whenever RTK is occluded or covariance inflates
+    if (under_tree || ekf_->positionStdM() > 0.16) {
+      if (ekf_->updateRtkPosition(
+              Eigen::Vector2d(msg->pose.pose.position.x, msg->pose.pose.position.y), true)) {
+        ++laser_handovers_;
+      }
     }
   }
 
@@ -474,6 +566,8 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
     sin.docked = at_dock;
 
     const SafetyDecision sdec = safety_->evaluate(sin);
+    bt_mode_ = sdec.mode;
+    if (bt_ready_) bt_tree_.tickRoot();
     geometry_msgs::msg::Twist out_twist;
     current_blade_on_ = sdec.blade_enable;
 
@@ -633,7 +727,10 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
         << "\"mpc_wcet_ms\":" << m_wcet << ","
         << "\"deadline_missed\":" << deadline_missed_.load() << ","
         << "\"watchdog_trips\":" << watchdog_trips_.load() << ","
-        << "\"injected_stalls\":" << injected_stalls_.load() << "}";
+        << "\"injected_stalls\":" << injected_stalls_.load() << ","
+        << "\"sync_pairs\":" << sync_pairs_.load() << ","
+        << "\"laser_handovers\":" << laser_handovers_.load() << ","
+        << "\"bt_branch\":\"" << bt_branch_ << "\"}";
 
     std_msgs::msg::String msg;
     msg.data = oss.str();
@@ -721,6 +818,24 @@ class MowerPncLifecycleNode : public rclcpp_lifecycle::LifecycleNode {
 
   rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::Twist>::SharedPtr pub_cmd_vel_;
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr pub_blade_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Float64>::SharedPtr pub_blade_vel_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr sub_slam_pose_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr sub_amcl_pose_;
+
+  using OdomImuPolicy = message_filters::sync_policies::ApproximateTime<nav_msgs::msg::Odometry, sensor_msgs::msg::Imu>;
+  using OdomImuSync = message_filters::Synchronizer<OdomImuPolicy>;
+  message_filters::Subscriber<nav_msgs::msg::Odometry, rclcpp_lifecycle::LifecycleNode> mf_odom_;
+  message_filters::Subscriber<sensor_msgs::msg::Imu, rclcpp_lifecycle::LifecycleNode> mf_imu_;
+  std::shared_ptr<OdomImuSync> sync_odom_imu_;
+
+  BT::BehaviorTreeFactory bt_factory_;
+  BT::Tree bt_tree_;
+  bool bt_ready_{false};
+  MissionMode bt_mode_{MissionMode::kNormalMow};
+  std::string bt_branch_{"COVERAGE_MOW_QP_MPC"};
+  std::atomic<int> sync_pairs_{0};
+  std::atomic<int> laser_handovers_{0};
+  std::atomic<double> last_lever_comp_vx_{0.0};
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::String>::SharedPtr pub_telemetry_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr pub_plan_path_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr pub_actual_path_;

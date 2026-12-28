@@ -1,0 +1,19 @@
+planner_server:
+  ros__parameters:
+    use_sim_time: true
+    planner_plugins: ["JpsQp"]
+    JpsQp:
+      plugin: "mower_nav2_plugins/JpsQpGlobalPlanner"
+      inflation_radius_m: 0.25
+      enable_qp_smoothing: true
+
+controller_server:
+  ros__parameters:
+    use_sim_time: true
+    controller_frequency: 20.0
+    controller_plugins: ["OsqpMpcDob"]
+    OsqpMpcDob:
+      plugin: "mower_nav2_plugins/OsqpMpcDobController"
+      max_speed_mps: 0.85
+      enable_dob: true
+      control_dt_s: 0.05

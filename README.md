@@ -3,7 +3,7 @@
 [![ROS 2 Humble C++17 CI](https://github.com/YongjiaZhu/Autonomous_Mower_Project/actions/workflows/ros2_ci.yml/badge.svg)](https://github.com/YongjiaZhu/Autonomous_Mower_Project/actions/workflows/ros2_ci.yml)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)
 ![ROS2 Humble](https://img.shields.io/badge/ROS2-Humble-22314E.svg)
-![GTest](https://img.shields.io/badge/GTest-18%2F18%20Passing-brightgreen.svg)
+![GTest](https://img.shields.io/badge/GTest-20%2F20%20Passing-brightgreen.svg)
 ![ASan/UBSan](https://img.shields.io/badge/ASan%2FUBSan-0%20Leaks%20%7C%200%20UB-success.svg)
 
 <p align="center">
@@ -61,6 +61,12 @@
 - ▶️ [点击查看演示视频 1：Gazebo Fortress 3D 黄金庭院全局自主割草闭环（MP4）](videos/01_gazebo_3d_golden_yard_mowing.mp4)
 - ▶️ [点击查看演示视频 2：415X 割草机近景轨迹跟踪与转弯姿态控制（MP4）](videos/02_gazebo_3d_closeup_tracking.mp4)
 - ▶️ [点击查看演示视频 3：突发障碍 D* Lite / DWA 绕行、单周期安全断刀与树冠 RTK 失锁 EKF 融合（MP4）](videos/03_key_highlights_avoid_and_rtk.mp4)
+- ▶️ [点击查看演示视频 4：**Gazebo Fortress 3D 实时动态移动障碍避让 + 可控旋转刀盘停转 + 湿草/5.5°物理斜坡（MP4）**](videos/04_gazebo_dynamic_avoid_slope_blade.mp4)
+
+<p align="center">
+  <img src="images/demo_gazebo_dynamic_avoid.gif" width="680"><br>
+  <b>动态演示 3：Gazebo Fortress 3D 真实物理闭环 —— 红黄巡逻动态障碍物 LiDAR 实时检测、刀盘关节（blade_disk_joint）瞬时停转（38→0 rad/s）与低摩擦湿草/斜坡场景</b>
+</p>
 
 ---
 
@@ -290,9 +296,29 @@ stateDiagram-v2
 
 ---
 
+### 4.9 准量产系统栈集成：SLAM/AMCL 定位接管、Nav2 标准插件、`BehaviorTree.CPP`、时间同步与物理动态场景
+
+为全面对齐主流大厂量产移动机器人与无人系统架构，仓库已补齐以下 **6 项标准工程组件**（全部在 ROS 2 Humble 下零警告编译通过，[`src/mower_nav2_plugins`](src/mower_nav2_plugins)、[`src/mower_slam`](src/mower_slam)、[`src/mower_pnc_cpp`](src/mower_pnc_cpp)）：
+
+| 工程组件 | 实现路径与关键机制 | 验证状态 |
+|---|---|---|
+| **在线 `slam_toolbox` 定位 / `AMCL` + 树冠 RTK 失锁接管** | `src/mower_slam/config/mapper_params_localization.yaml`、`amcl_params.yaml`、`localization.launch.py`；`MowerPncLifecycleNode` 订阅 `/pose` 与 `/amcl_pose`，树冠 RTK 遮挡或 `ekf_pos_std > 0.16 m` 时自动切入激光定位融合防漂移 | **编译 + 单测通过**（`LocalizationHandoverTest`） |
+| **标准 `Nav2` 插件封装（`pluginlib`）** | 新建包 **`mower_nav2_plugins`**，封装 `JpsQpGlobalPlanner`（`nav2_core::GlobalPlanner`）与 `OsqpMpcDobController`（`nav2_core::Controller`），配套 `nav2_mower_params.yaml` | **编译 + `pluginlib` 导出验证通过** |
+| **`BehaviorTree.CPP v3` 任务编排** | `src/mower_pnc_cpp/config/mower_mission_bt.xml` 定义 `Fallback` 优先级决策树（`EmergencyStop → LowBatteryDock → ObstacleAvoidBladeOff → ExecuteCoverageMow`），在实时控制周期 tick | **编译 + 节点加载就绪** |
+| **`message_filters` 时间同步 + $\omega \times r$ 杆臂补偿** | `ApproximateTime<Odometry, Imu>` 同步里程计与 IMU；`compensateLeverArmVelocity()` 精确消除传感器偏心旋转速度偏差 $\mathbf{v}_{\text{base}} = \mathbf{v}_{\text{meas}} - \boldsymbol{\omega}\times\mathbf{r}$ | **编译 + 单测通过**（`LeverArmCompensationTest`） |
+| **Gazebo 真实物理动态场景与可控刀盘** | `mower_415x.urdf.xacro` 新增连续旋转关节 `blade_disk_joint`（`/mower/blade_cmd_vel`）；`golden_yard.sdf` 新增 `mu=0.22` 湿草区、`5.5°` 物理斜坡及 `TrajectoryFollower` 巡逻移动障碍宠物箱 | **实测 120 帧 3D 视频 / 337 odom / 180 scan** |
+| **`rosbag2` 故障回放工具链** | `scripts/record_and_replay_rosbag_faults.sh` 支持一键录制与 `--clock` 确定性回放 `/clock /odom /imu /scan /cmd_vel /mower/blade_cmd_vel /pose /amcl_pose` | **脚本就绪**（`.db3` 默认由 `.gitignore` 过滤） |
+
+<p align="center">
+  <img src="images/11_gazebo_dynamic_scene_and_slope.png" width="760"><br>
+  <b>图 10  升级后的 Gazebo Fortress 黄金庭院 3D 场景：415X 旋转刀盘机器人、巡逻动态障碍宠物箱、中央绿篱窄门、石砌花坛与 5.5° 物理草坡</b>
+</p>
+
+---
+
 ## 5. 软件工程质量保障与实时性故障注入压测
 
-- **单元测试与内存安全消毒**：`mower_core` 配备 **18 套 `GoogleTest` 单元测试**（覆盖 `GridMap/EDT`、`A*`、`D* Lite`、`DWA`、`BCD + 2-opt`、稀疏 `QP Solver`、`QP-MPC + DOB`、`2D EKF`、`SafetySupervisor`），全量通过 `colcon test` 以及 **`AddressSanitizer + UndefinedBehaviorSanitizer`（`-fsanitize=address,undefined`）零内存泄漏、零越界校验**。
+- **单元测试与内存安全消毒**：`mower_core` 配备 **20 套 `GoogleTest` 单元测试**（覆盖 `GridMap/EDT`、`A*`、`D* Lite`、`DWA`、`BCD + 2-opt`、稀疏 `QP Solver`、`QP-MPC + DOB`、`2D EKF`、`SafetySupervisor`），全量通过 `colcon test` 以及 **`AddressSanitizer + UndefinedBehaviorSanitizer`（`-fsanitize=address,undefined`）零内存泄漏、零越界校验**。
 - **多线程慢回调故障注入压测**：在 Gazebo 实时闭环运行期间，通过 `/mower/inject_slow_callback_ms` 向辅助回调注入 **`320 ms` 线程阻塞故障**（远超 `20 Hz` 控制周期 `50 ms` 预算）；得益于 4 线程 `MultiThreadedExecutor` 与 3 组 `MutuallyExclusive` `CallbackGroup` 隔离，20 Hz 控制主回路与 50 Hz 安全看门狗 **`deadline_missed = 0`**。
 - **持续集成（CI）**：配置 [`.github/workflows/ros2_ci.yml`](.github/workflows/ros2_ci.yml)，自动在 `ros:humble-ros-base` 容器中执行编译、单元测试与基准回归校验。
 
@@ -352,7 +378,7 @@ Autonomous_Mower_Project/
 │   ├── architecture.md                # 系统架构说明
 │   └── parameters.md                  # 关键参数手册
 └── src/
-    ├── mower_core/                    # 纯 C++17 零 ROS 依赖规控/状态估计/安全机核心库 + 18 套 GTest 单测
+    ├── mower_core/                    # 纯 C++17 零 ROS 依赖规控/状态估计/安全机核心库 + 20 套 GTest 单测
     ├── mower_pnc_cpp/                 # ROS 2 Humble LifecycleNode 多线程实时节点与基准评测可执行程序
     ├── mower_description/             # Husqvarna 415X URDF/Xacro 模型与传感器外参定义
     ├── mower_gazebo/                  # Gazebo Fortress 仿真世界（golden_yard.sdf 10×8m / lawn_garden.sdf 24×20m）

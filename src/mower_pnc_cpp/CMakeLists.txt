@@ -10,6 +10,7 @@ if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(mower_core REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
@@ -19,9 +20,12 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
+find_package(message_filters REQUIRED)
+find_package(behaviortree_cpp_v3 REQUIRED)
 
 add_executable(mower_pnc_lifecycle_node src/mower_pnc_lifecycle_node.cpp)
 ament_target_dependencies(mower_pnc_lifecycle_node
+  ament_index_cpp
   mower_core
   rclcpp
   rclcpp_lifecycle
@@ -31,6 +35,8 @@ ament_target_dependencies(mower_pnc_lifecycle_node
   nav_msgs
   sensor_msgs
   visualization_msgs
+  message_filters
+  behaviortree_cpp_v3
 )
 
 add_executable(run_enterprise_benchmarks src/run_enterprise_benchmarks.cpp)
