@@ -26,7 +26,7 @@ jobs:
       - name: Build Full Stack (Release)
         run: |
           source /opt/ros/humble/setup.bash
-          colcon build --packages-select mower_description mower_gazebo mower_slam mower_core mower_nav2_plugins mower_pnc_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
+          colcon build --packages-up-to mower_description mower_gazebo mower_slam mower_core mower_nav2_plugins mower_pnc_cpp --cmake-args -DCMAKE_BUILD_TYPE=Release
       - name: Run 23 GoogleTests & Full-Stack Benchmarks
         run: |
           source /opt/ros/humble/setup.bash
